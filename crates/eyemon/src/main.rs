@@ -1,5 +1,9 @@
+mod app;
+mod eye;
 mod logs;
 mod paths;
+mod theme;
+mod tui;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -26,6 +30,18 @@ struct Cli {
     /// Color source: auto, ansi, or a path to an Omarchy colors.toml.
     #[arg(long, value_name = "auto|ansi|PATH")]
     theme: Option<ThemeChoice>,
+
+    /// Frame rate limit (1–120).
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=120))]
+    fps: Option<u32>,
+
+    /// No saccades and no idle gaze wandering.
+    #[arg(long)]
+    calm_motion: bool,
+
+    /// Draw the eye with half blocks: twice the vertical resolution, no ASCII look.
+    #[arg(long)]
+    half_blocks: bool,
 
     /// Level of the technical log.
     #[arg(long, value_name = "LEVEL")]
@@ -98,12 +114,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let _log_guard = logs::init(&paths.state_dir, &config.log)?;
             tracing::info!(version = env!("CARGO_PKG_VERSION"), preset = %config.preset, "eyemon started");
             prune_logs(&paths, &config);
-            println!(
-                "eyemon {}: preset `{}`. The live view arrives in M1; \
-                 try `eyemon paths` or `eyemon check-config`.",
-                env!("CARGO_PKG_VERSION"),
-                config.preset
-            );
+            let opts = app::RunOptions {
+                fps: cli.fps,
+                calm_motion: cli.calm_motion,
+                half_blocks: cli.half_blocks,
+            };
+            app::run(config, &paths, opts)?;
             Ok(ExitCode::SUCCESS)
         }
     }
