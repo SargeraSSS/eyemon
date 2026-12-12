@@ -1,3 +1,4 @@
+mod logs;
 mod paths;
 
 use std::io::ErrorKind;
@@ -94,6 +95,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         None => {
             let (config, _) = load_config(&config_path, explicit)?;
             let config = apply_overrides(config, &cli);
+            let _log_guard = logs::init(&paths.state_dir, &config.log)?;
+            tracing::info!(version = env!("CARGO_PKG_VERSION"), preset = %config.preset, "eyemon started");
+            prune_logs(&paths, &config);
             println!(
                 "eyemon {}: preset `{}`. The live view arrives in M1; \
                  try `eyemon paths` or `eyemon check-config`.",
@@ -102,6 +106,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
             );
             Ok(ExitCode::SUCCESS)
         }
+    }
+}
+
+/// Applies the log retention policy. Failing to prune is logged, never fatal.
+fn prune_logs(paths: &Paths, config: &Config) {
+    let policy = logs::RetentionPolicy::from(&config.log);
+    match logs::prune(&paths.state_dir, policy, std::time::SystemTime::now()) {
+        Ok(report) if report.deleted.is_empty() => {}
+        Ok(report) => tracing::info!(
+            deleted = report.deleted.len(),
+            freed_bytes = report.freed_bytes,
+            kept_bytes = report.kept_bytes,
+            "pruned old logs"
+        ),
+        Err(err) => tracing::warn!(%err, "cannot prune old logs"),
     }
 }
 
