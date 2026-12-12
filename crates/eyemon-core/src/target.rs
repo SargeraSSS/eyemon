@@ -19,8 +19,10 @@ use crate::reading::SystemReading;
 pub const DOWN_AFTER: u32 = 3;
 /// How many recent check results the error rate is computed over.
 pub const CHECK_WINDOW: usize = 20;
-/// A check that fails this often (percent of the window) is an alert.
+/// A check that fails this often (percent of the window) is an alert…
 pub const ERR_ALERT_PCT: f32 = 20.0;
+/// …once the window has at least this many results.
+pub const ERR_MIN_SAMPLES: usize = 5;
 /// History points kept per target (CPU for hosts, latency for checks).
 pub const TARGET_HISTORY: usize = 120;
 
@@ -256,7 +258,7 @@ impl Target {
                 Level::Down,
                 r.error.unwrap_or_else(|| "no answer".to_owned()),
             )
-        } else if err_pct >= ERR_ALERT_PCT {
+        } else if self.window.len() >= ERR_MIN_SAMPLES && err_pct >= ERR_ALERT_PCT {
             (
                 Level::Alert,
                 format!("{err_pct:.0}% of the last {} failed", self.window.len()),
@@ -479,7 +481,8 @@ mod tests {
         t.on_update(ok(100.0), t0);
         assert_eq!(t.status().level, Level::Calm);
 
-        // One failure in 4 is 25 %: an alert, but not down.
+        // One failure in 5 is 20 %: an alert, but not down.
+        t.on_update(ok(100.0), t0);
         t.on_update(fail(), t0);
         assert_eq!(t.status().level, Level::Alert);
         t.on_update(fail(), t0);
@@ -493,7 +496,15 @@ mod tests {
                 to: Level::Down
             }
         );
-        assert_eq!(t.status().history.len(), 3, "latency only of answers");
+        assert_eq!(t.status().history.len(), 4, "latency only of answers");
+    }
+
+    #[test]
+    fn a_first_failure_is_not_an_alert() {
+        let mut t = Target::check("api", Duration::from_secs(30), 1000, &preset());
+        assert!(t.on_update(fail(), Instant::now()).is_empty());
+        assert_eq!(t.status().level, Level::Calm);
+        assert_eq!(t.status().reason, "connection refused");
     }
 
     #[test]

@@ -78,16 +78,18 @@ pub enum Detail {
     Memory,
     Network,
     Events,
+    Targets,
 }
 
 impl Detail {
-    const ORDER: [Detail; 6] = [
+    const ORDER: [Detail; 7] = [
         Detail::Processes,
         Detail::Cpu,
         Detail::Gpu,
         Detail::Memory,
         Detail::Network,
         Detail::Events,
+        Detail::Targets,
     ];
 
     fn step(self, forward: bool) -> Self {
@@ -704,7 +706,7 @@ mod tests {
         assert_eq!(ui.detail, Detail::Cpu);
         handle_key(&mut ui, key(KeyCode::BackTab));
         handle_key(&mut ui, key(KeyCode::BackTab));
-        assert_eq!(ui.detail, Detail::Events);
+        assert_eq!(ui.detail, Detail::Targets);
         assert_eq!(handle_key(&mut ui, key(KeyCode::Char('q'))), Flow::Quit);
     }
 

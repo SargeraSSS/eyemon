@@ -7,6 +7,7 @@ use eyemon_core::detect::fmt_value;
 use eyemon_core::health::Health;
 use eyemon_core::model::{Level, MetricId, Severity};
 use eyemon_core::reading::{GpuReading, SourceId};
+use eyemon_core::target::{TargetKind, TargetStatus};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
@@ -405,19 +406,37 @@ pub fn events(buf: &mut Buffer, area: Rect, state: &State) {
     }
 }
 
-/// One line per watched machine. For now only this one: its level and why.
+/// One line per watched machine: this one first, then every remote target,
+/// each with its level and why.
 pub fn targets(buf: &mut Buffer, area: Rect, state: &State) {
     let theme = &state.theme;
     let snap = &state.snap;
-    let inner = render_panel(
-        buf,
-        area,
-        panel(theme, "targets", Some("1 machine".into()), false),
-    );
+    let total = 1 + snap.targets.len();
+    let down = snap
+        .targets
+        .iter()
+        .filter(|t| t.level == Level::Down)
+        .count();
+    let note = match (total, down) {
+        (1, _) => "1 machine".to_owned(),
+        (n, 0) => format!("{n} watched"),
+        (n, d) => format!("{n} watched · {d} down"),
+    };
+    let inner = render_panel(buf, area, panel(theme, "targets", Some(note), false));
     if inner.height == 0 {
         return;
     }
-    let level = snap.level;
+    let name_w = snap
+        .targets
+        .iter()
+        .map(|t| t.name.chars().count())
+        .chain([state.host.chars().count()])
+        .max()
+        .unwrap_or(8)
+        .clamp(10, 18)
+        + 2;
+
+    let level = snap.local_level();
     let reason = match snap.worst.and_then(|m| snap.status.get(&m).map(|s| (m, s))) {
         Some((m, s)) => format!("{} {}", m.label(), fmt_value(m, s.value)),
         None => match snap.status.values().filter(|s| s.anomalous).count() {
@@ -425,13 +444,120 @@ pub fn targets(buf: &mut Buffer, area: Rect, state: &State) {
             n => format!("{n} unusual metric{}", if n == 1 { "" } else { "s" }),
         },
     };
-    let line = Line::from(vec![
-        Span::styled("● ", fg(theme.status(level))),
-        Span::styled(format!("{:<12}", state.host), fg(theme.fg)),
-        Span::styled(format!("{:<9}", level.to_string()), fg(theme.status(level))),
+    let row = |name: &str, dot: Color, label: (String, Color), text: Span<'static>| {
+        Line::from(vec![
+            Span::styled("● ", fg(dot)),
+            Span::styled(format!("{name:<name_w$}"), fg(theme.fg)),
+            Span::styled(format!("{:<9}", label.0), fg(label.1)),
+            text,
+        ])
+    };
+    let line = row(
+        &state.host,
+        theme.status(level),
+        (level.to_string(), theme.status(level)),
         Span::styled(reason, fg(theme.muted)),
-    ]);
+    );
     buf.set_line(inner.x, inner.y, &line, inner.width);
+
+    for (i, t) in snap.targets.iter().enumerate() {
+        let y = inner.y + 1 + i as u16;
+        if y >= inner.bottom() {
+            break;
+        }
+        let spark_w: usize = if inner.width >= 60 { 12 } else { 0 };
+        let text_w = (inner.width as usize).saturating_sub(2 + name_w + 9 + spark_w + 1);
+        let waiting = t.waiting && t.level != Level::Down;
+        let (dot, text, text_color) = if waiting {
+            (theme.muted, t.reason.clone(), theme.muted)
+        } else if t.level == Level::Calm {
+            (theme.status(Level::Calm), target_summary(t), theme.muted)
+        } else {
+            // How long it has been like this, once that is worth saying.
+            let since = t
+                .since
+                .map(|s| s.elapsed())
+                .filter(|d| d.as_secs() >= 60)
+                .map(|d| format!(" · {}", short_duration(d)))
+                .unwrap_or_default();
+            (
+                theme.status(t.level),
+                format!("{}{since}", t.reason),
+                theme.status(t.level),
+            )
+        };
+        let text: String = text.chars().take(text_w).collect();
+        let label = if waiting {
+            ("—".to_owned(), theme.muted)
+        } else {
+            (t.level.to_string(), theme.status(t.level))
+        };
+        let mut line = row(
+            &t.name,
+            dot,
+            label,
+            Span::styled(format!("{text:<text_w$} "), fg(text_color)),
+        );
+        if spark_w > 0 {
+            let max = match t.kind {
+                TargetKind::Host => 100.0,
+                TargetKind::Check { slow_ms } => {
+                    t.history.iter().copied().fold(slow_ms as f32, f32::max)
+                }
+            };
+            let spark = super::widgets::sparkline(&t.history, spark_w, max);
+            line.spans
+                .push(Span::styled(format!("{spark:>spark_w$}"), fg(theme.accent)));
+        }
+        buf.set_line(inner.x, y, &line, inner.width);
+    }
+}
+
+/// The numbers of a calm target in one line.
+fn target_summary(t: &TargetStatus) -> String {
+    match (&t.host, &t.check) {
+        (Some(h), _) => {
+            let s = &h.system;
+            let disk = s
+                .disks
+                .iter()
+                .map(|d| d.used_pct())
+                .reduce(f32::max)
+                .map(|p| format!(" · disk {p:.0}%"))
+                .unwrap_or_default();
+            let cpu = if h.has_rates {
+                format!("cpu {:.0}% · ", s.cpu_pct)
+            } else {
+                String::new()
+            };
+            format!(
+                "{cpu}ram {:.0}%{disk} · ↓{} ↑{} · up {}",
+                s.ram_pct(),
+                rate(s.net_rx_bps),
+                rate(s.net_tx_bps),
+                uptime(s.uptime_s)
+            )
+        }
+        (None, Some(c)) => {
+            let err = if c.err_pct > 0.0 {
+                format!(" · {:.0}% failed", c.err_pct)
+            } else {
+                String::new()
+            };
+            format!("{}{err}", t.reason)
+        }
+        (None, None) => t.reason.clone(),
+    }
+}
+
+/// `45s`, `12m`, `3h`.
+fn short_duration(d: std::time::Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..=59 => format!("{s}s"),
+        60..=3599 => format!("{}m", s / 60),
+        _ => format!("{}h", s / 3600),
+    }
 }
 
 /// The status color of a metric that is not calm.

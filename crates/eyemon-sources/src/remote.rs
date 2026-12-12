@@ -143,7 +143,13 @@ fn stderr_tail(child: &mut Child) -> Option<String> {
     text.lines()
         .map(str::trim)
         .rfind(|l| !l.is_empty() && !l.starts_with("Warning: Permanently added"))
-        .map(|l| format!("ssh: {l}"))
+        .map(|l| {
+            if l.starts_with("ssh:") {
+                l.to_owned()
+            } else {
+                format!("ssh: {l}")
+            }
+        })
 }
 
 fn agent(timeout: Duration) -> ureq::Agent {

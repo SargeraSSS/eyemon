@@ -1,0 +1,10 @@
+---
+source: crates/eyemon/src/tui/mod.rs
+expression: text
+---
+╭ targets ───────────────────────────────────────────────────────────────────── 4 watched · 1 down ╮
+│● testbox     calm     all within thresholds                                                      │
+│● web-1       calm     cpu 22% · ram 50% · disk 61% · ↓2.4 MB/s ↑800 KB/s · up 41d 0h            ▃│
+│● api         down     HTTP 502                                                                   │
+│● nas         —        connecting…                                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
