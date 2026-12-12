@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=eyemon
+GenericName=System Monitor
+Comment=Terminal system monitor with a living eye
+Exec=eyemon-open
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;
+Keywords=monitor;cpu;gpu;temperature;eye;

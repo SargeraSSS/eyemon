@@ -45,6 +45,21 @@ cargo install --path crates/eyemon
 eyemon
 ```
 
+### App launcher (Hyprland)
+
+```sh
+install -m755 contrib/eyemon-open ~/.local/bin/
+sed 's/^Exec=eyemon-open$/Exec=eyemon-open eDP-1/' contrib/eyemon.desktop \
+  > ~/.local/share/applications/eyemon.desktop
+```
+
+eyemon then shows up in the app launcher. `eyemon-open` opens it in a terminal
+window, or focuses the window if eyemon is already open, so it never runs
+twice. The optional argument (`eDP-1` above, or `$EYEMON_MONITOR`) is the
+monitor the window moves to; leave it out to open on the focused one. It uses
+`omarchy-launch-tui` when present and `$TERMINAL` otherwise, and needs `jq`.
+Bind it to a key the same way: `eyemon-open eDP-1`.
+
 GPU data comes from NVML, which ships with the NVIDIA driver. Without an NVIDIA
 GPU the panel says so and everything else works.
 
