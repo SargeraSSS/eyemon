@@ -43,7 +43,9 @@ processes are made up.
   system plays: bass opens the eye and widens the pupil, beats send ripples,
   mids light the aurora, highs the stars. A real alert still shows through.
 - **Cheap to run.** About 3 % of one core at 30 fps on a 200×55 terminal, and it
-  slows the eye down to 8 fps while the machine is busy.
+  slows the eye down to 8 fps while the machine is busy, or, on Hyprland, while
+  another window is fullscreen on any monitor (a game, a video; `fullscreen` in
+  the header).
 
 Linux only for now.
 

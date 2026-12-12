@@ -233,6 +233,8 @@ pub struct State {
     pub notify: Arc<AtomicBool>,
     /// The eye runs at the reduced frame rate.
     pub eco: bool,
+    /// Another window is fullscreen, e.g. a game (Hyprland).
+    pub game: bool,
     /// Bumped on every change that is not in the snapshot (keys, reloads,
     /// resizes): with the eye hidden, frames are drawn only when something changed.
     pub generation: u64,
@@ -307,6 +309,8 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
 
     let (preset_tx, preset_rx) = watch::channel(preset.clone());
     let eco_flag = Arc::new(AtomicBool::new(false));
+    let game_flag = Arc::new(AtomicBool::new(false));
+    crate::hypr::spawn(game_flag.clone());
     // Subscribed before the sources start, so no early event is missed.
     let history_events = events_tx.subscribe();
     let snapshots = spawn_state(
@@ -360,6 +364,7 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
         presets: presets.into_iter().map(|(p, _)| p).collect(),
         notify: notify_on,
         eco: false,
+        game: false,
         generation: 0,
         files: vec![
             ("config", home_relative(&paths.config_file)),
@@ -404,7 +409,10 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                 state.snap = snapshots.borrow().clone();
                 state.clock = chrono::Local::now().format("%H:%M:%S").to_string();
                 let cpu = state.snap.value(MetricId::CpuTotal).unwrap_or(0.0);
-                if opts.fps.is_none() && pace.update(cpu, now) {
+                let busy = pace.update(cpu, now);
+                let game = pace.set_game(game_flag.load(Ordering::Relaxed));
+                state.game = pace.game();
+                if opts.fps.is_none() && (busy || game) {
                     frames = frame_interval(pace.fps());
                     state.eco = pace.eco();
                     eco_flag.store(state.eco, Ordering::Relaxed);
