@@ -156,8 +156,12 @@ impl MoodTarget {
                 _ => 1.0,
             },
             heat: smoothstep(0.65, 0.90, norm(map.heat)),
-            gaze: match snap.worst {
-                Some(metric) if level >= Level::Alert => {
+            gaze: match (snap.worst, snap.worst_target) {
+                (_, Some(_)) if level >= Level::Alert => {
+                    let (x, y) = TARGETS_PANEL;
+                    Gaze::At { x, y }
+                }
+                (Some(metric), _) if level >= Level::Alert => {
                     let (x, y) = gaze_towards(metric);
                     Gaze::At { x, y }
                 }
@@ -167,6 +171,9 @@ impl MoodTarget {
         }
     }
 }
+
+/// The targets panel, right under the eye.
+pub const TARGETS_PANEL: (f32, f32) = (0.0, 0.1);
 
 /// Where the panel of a metric is, seen from the eye (top right of the wide layout).
 pub fn gaze_towards(metric: MetricId) -> (f32, f32) {
