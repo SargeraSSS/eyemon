@@ -86,7 +86,7 @@ enum Command {
     /// What happened around a moment: metrics and events from the history.
     History {
         /// The moment: now, -3h, 03:00, "yesterday 03:00", "2026-12-11 03:00".
-        #[arg(long, default_value = "now")]
+        #[arg(long, default_value = "now", allow_hyphen_values = true)]
         at: String,
         /// How much time around it, e.g. 30m, 2h, 1d.
         #[arg(long, default_value = "1h")]
