@@ -30,14 +30,15 @@ processes are made up.
 - **Colors follow the Omarchy theme**, live: switch the theme and the monitor
   recolors within a second. Status colors keep fixed hues (green, amber, red),
   with lightness adjusted for contrast on the current background.
-- **Remote machines and services.** Servers with `node_exporter`, reached
-  through an SSH tunnel that eyemon opens itself, and HTTP health checks. Each
+- **Remote machines and services.** Servers with `eyemon-agent` (a small gRPC
+  agent over TLS that also tells which process is busiest) or `node_exporter`
+  (through an SSH tunnel that eyemon opens itself), and HTTP health checks. Each
   one gets a row with its level; a server that stops answering is `down`, and
   the eye closes.
 - **Cheap to run.** About 3 % of one core at 30 fps on a 200×55 terminal, and it
   slows the eye down to 8 fps while the machine is busy.
 
-Linux only for now. A small agent of its own is planned next.
+Linux only for now.
 
 ## Install
 
@@ -152,6 +153,54 @@ How the levels work:
 
 SSH runs with `BatchMode=yes`, so it never asks for a password inside the
 terminal: use a key (and `ssh-agent` if the key has a passphrase).
+
+### eyemon-agent
+
+A small agent that measures a server with eyemon's own code and streams the
+numbers over gRPC: no tunnel, TLS with its own certificate, a token, and the
+busiest processes too. It measures only while eyemon is connected; with eyemon
+watching it takes about 1 % of a core and 10 MB of RAM.
+
+On the server (Linux, Rust 1.85+):
+
+```sh
+cargo install --git https://github.com/SargeraSSS/eyemon eyemon-agent
+sudo install -m755 ~/.cargo/bin/eyemon-agent /usr/local/bin/
+sudo eyemon-agent init --host vps.example.com   # prints the config for eyemon
+```
+
+`init` creates a self-signed certificate, its key and a random token in
+`/etc/eyemon-agent`, and prints what to copy to your computer: the certificate
+(`scp`) and an `[[agent]]` block with the token. Then run it, either directly:
+
+```sh
+sudo eyemon-agent serve   # listens on 0.0.0.0:7300
+```
+
+or as a hardened service (throwaway user, read-only system, the key handed over
+by systemd), with [`contrib/eyemon-agent.service`](contrib/eyemon-agent.service):
+
+```sh
+sudo install -m644 contrib/eyemon-agent.service /etc/systemd/system/
+sudo systemctl enable --now eyemon-agent
+```
+
+Open port 7300/tcp in the firewall, ideally only for your IP. On your computer:
+
+```toml
+[[agent]]
+name = "vps"
+url = "https://vps.example.com:7300"
+token = "…"                                  # printed by init
+ca = "~/.config/eyemon/agents/vps.pem"       # the agent's cert.pem
+# interval_s = 2
+# processes = 5                              # busiest processes to send
+```
+
+The certificate is trusted by itself, whatever name or IP you connect to, so
+there is no domain or CA to set up. A wrong token, a wrong certificate or an
+agent that stops answering shows up as the reason in the targets panel; eyemon
+reconnects with a growing pause (1 s to 30 s, with jitter).
 
 Command line options override the file: `--preset`, `--theme`, `--fps`,
 `--no-notify`, `--calm-motion` (no saccades), `--half-blocks` (smoother eye,
