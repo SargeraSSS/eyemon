@@ -4,11 +4,13 @@ key = 1
 
 # z-score against an EWMA baseline: feeds the event log and the eye only.
 # It never sends notifications (a gaming laptop at 100% CPU is normal).
+# hold_s: how long a deviation must last to count; only rises count.
 [detect]
 half_life_s = 120
 z_enter = 3.2
 z_exit = 1.5
-min_std_frac = 0.01
+hold_s = 10
+min_std_frac = 0.03
 
 [eye]
 shader = "proto"

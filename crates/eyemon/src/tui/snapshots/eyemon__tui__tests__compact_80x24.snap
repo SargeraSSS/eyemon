@@ -25,4 +25,4 @@ expression: "screen(80, 24, &mut fixture())"
 │                                                                              │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- q quit   e eye   s sort   / filter   tab panel
+ q quit   e eye   s sort   / filter   1-9 preset   n mute   tab panel

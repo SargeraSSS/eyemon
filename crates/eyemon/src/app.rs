@@ -1,12 +1,13 @@
 //! The running monitor: wiring of sources, the state task, the frame loop and input.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use eyemon_core::config::Config;
-use eyemon_core::model::{Event as SysEvent, EventKind, Severity};
+use eyemon_core::model::{Event as SysEvent, EventKind, MetricId, Severity};
 use eyemon_core::mood::{Mood, MoodTarget, Motion};
 use eyemon_core::preset::{Preset, ResolvedMapping};
 use eyemon_core::reading::{SourceId, SourceMsg};
@@ -19,7 +20,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::eye::{EyeShader, ProtoEye};
+use crate::pace::Pace;
 use crate::paths::Paths;
+use crate::reload::Change;
 use crate::tui;
 
 /// Fallback cell aspect (height / width) when the terminal does not report pixels.
@@ -33,6 +36,7 @@ pub struct RunOptions {
     pub fps: Option<u32>,
     pub calm_motion: bool,
     pub half_blocks: bool,
+    pub no_notify: bool,
     /// Replace real sources with a simulated scenario.
     pub simulate: Option<Scenario>,
 }
@@ -110,6 +114,14 @@ pub struct Ui {
 pub struct State {
     pub preset: Preset,
     pub mapping: ResolvedMapping,
+    /// Presets reachable with keys 1–9.
+    pub presets: Vec<Preset>,
+    pub notify: Arc<AtomicBool>,
+    /// The eye runs at the reduced frame rate.
+    pub eco: bool,
+    /// Bumped on every change that is not in the snapshot (keys, reloads,
+    /// resizes): with the eye hidden, frames are drawn only when something changed.
+    pub generation: u64,
     pub theme: Theme,
     pub shader: Box<dyn EyeShader>,
     pub mood: Mood,
@@ -149,23 +161,52 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     let mapping = preset
         .resolved_mapping()
         .context("invalid preset mapping")?;
+    let host = hostname();
 
     let (events_tx, _) = broadcast::channel::<SysEvent>(64);
     // A simulation must not leave fake incidents in the real journal.
     if opts.simulate.is_none() {
         spawn_journal(paths.state_dir.clone(), events_tx.subscribe())?;
     }
-    if let Some(note) = preset_note {
-        let _ = events_tx.send(SysEvent::note(Severity::Warn, "eyemon", note));
-    }
-    let snapshots = spawn_state(&config, &preset, opts.simulate, events_tx.clone())?;
-    spawn_daily_prune(paths.clone(), config.clone());
+    let notify_on = Arc::new(AtomicBool::new(!opts.no_notify));
+    let (notify_tx, notify_rx) = watch::channel(preset.notify.clone());
+    crate::notifier::spawn(
+        events_tx.subscribe(),
+        notify_rx,
+        notify_on.clone(),
+        host.clone(),
+    )
+    .context("cannot start the notifier")?;
 
-    let fps = opts.fps.unwrap_or(30).clamp(1, 120);
+    let (preset_tx, preset_rx) = watch::channel(preset.clone());
+    let snapshots = spawn_state(&config, preset_rx, opts.simulate, events_tx.clone())?;
+    spawn_daily_prune(paths.clone(), config.clone());
+    let (reload_tx, mut reloads) = mpsc::channel(4);
+    crate::reload::spawn(paths.clone(), config.theme.clone(), reload_tx);
+    let note = |severity, text: String| {
+        let _ = events_tx.send(SysEvent::note(severity, "eyemon", text));
+    };
+    if let Some(text) = preset_note {
+        note(Severity::Warn, text);
+    }
+    let (presets, errors) = crate::presets::all(&paths.presets_dir);
+    for e in errors {
+        note(Severity::Warn, format!("invalid preset {e}"));
+    }
+
+    let mut pace = Pace::new(
+        opts.fps.unwrap_or(preset.eye.fps_max).clamp(1, 120),
+        preset.eye.fps_eco,
+        preset.eye.eco_cpu_pct,
+    );
     let half_blocks = opts.half_blocks || preset.eye.half_blocks;
     let mut state = State {
         preset,
         mapping,
+        presets: presets.into_iter().map(|(p, _)| p).collect(),
+        notify: notify_on,
+        eco: false,
+        generation: 0,
         theme,
         shader: Box::new(ProtoEye::new()),
         mood: Mood::new(seed()),
@@ -174,7 +215,7 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
         aspect: cell_aspect(),
         half_blocks,
         t: 0.0,
-        host: hostname(),
+        host,
         clock: String::new(),
     };
     let motion = Motion {
@@ -183,11 +224,11 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
 
     let mut terminal = ratatui::try_init().context("cannot initialise the terminal")?;
     let _guard = TerminalGuard;
-    let mut events = EventStream::new();
-    let mut frames = tokio::time::interval(Duration::from_secs_f64(1.0 / f64::from(fps)));
-    frames.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut input = EventStream::new();
+    let mut frames = frame_interval(pace.fps());
     let start = Instant::now();
     let mut last = start;
+    let mut drawn: Option<(u64, String, u64)> = None;
 
     loop {
         tokio::select! {
@@ -198,18 +239,74 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                 state.t = now.duration_since(start).as_secs_f64();
                 state.snap = snapshots.borrow().clone();
                 state.clock = chrono::Local::now().format("%H:%M:%S").to_string();
+                let cpu = state.snap.value(MetricId::CpuTotal).unwrap_or(0.0);
+                if opts.fps.is_none() && pace.update(cpu, now) {
+                    frames = frame_interval(pace.fps());
+                    state.eco = pace.eco();
+                    state.generation += 1;
+                    tracing::info!(fps = pace.fps(), "frame rate changed");
+                }
                 let target = MoodTarget::from_snapshot(&state.snap, &state.mapping, now);
                 state.mood.step(&target, dt, state.t, motion);
-                terminal.draw(|frame| tui::draw(frame, &mut state)).context("cannot draw")?;
+                // With the eye hidden, nothing moves between snapshots and clock ticks.
+                let key = (state.snap.seq, state.clock.clone(), state.generation);
+                if state.ui.eye_mode != EyeMode::Hidden || drawn.as_ref() != Some(&key) {
+                    terminal.draw(|frame| tui::draw(frame, &mut state)).context("cannot draw")?;
+                    drawn = Some(key);
+                }
             }
-            event = events.next() => {
+            change = reloads.recv() => match change {
+                Some(Change::Theme) => {
+                    state.theme = crate::theme::load(paths, &config.theme);
+                    note(Severity::Info, format!("theme → {}", state.theme.name));
+                    state.generation += 1;
+                }
+                Some(Change::Presets) => {
+                    let (presets, errors) = crate::presets::all(&paths.presets_dir);
+                    for e in errors {
+                        note(Severity::Warn, format!("invalid preset {e}"));
+                    }
+                    state.presets = presets.into_iter().map(|(p, _)| p).collect();
+                    // The active preset may have been edited.
+                    let current = state.presets.iter().find(|p| p.name == state.preset.name).cloned();
+                    if let Some(p) = current.filter(|p| *p != state.preset) {
+                        apply_preset(&mut state, p, &preset_tx, &notify_tx, &mut pace, opts.fps.is_none());
+                        frames = frame_interval(pace.fps());
+                        note(Severity::Info, format!("preset {} reloaded", state.preset.name));
+                    }
+                }
+                None => {}
+            },
+            event = input.next() => {
                 match event {
                     Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => {
-                        if handle_key(&mut state.ui, key) == Flow::Quit {
-                            break;
+                        state.generation += 1;
+                        match handle_key(&mut state.ui, key) {
+                            Flow::Quit => break,
+                            Flow::Continue => {}
+                            Flow::Preset(n) => {
+                                let next = state.presets.iter().find(|p| p.key == Some(n)).cloned();
+                                match next {
+                                    Some(p) if p.name == state.preset.name => {}
+                                    Some(p) => {
+                                        apply_preset(&mut state, p, &preset_tx, &notify_tx, &mut pace, opts.fps.is_none());
+                                        frames = frame_interval(pace.fps());
+                                        note(Severity::Info, format!("preset → {}", state.preset.name));
+                                    }
+                                    None => note(Severity::Info, format!("no preset on key {n}")),
+                                }
+                            }
+                            Flow::ToggleNotify => {
+                                let on = !state.notify.fetch_xor(true, Ordering::Relaxed);
+                                state.generation += 1;
+                                note(Severity::Info, format!("notifications {}", if on { "on" } else { "off" }));
+                            }
                         }
                     }
-                    Some(Ok(Event::Resize(..))) => state.aspect = cell_aspect(),
+                    Some(Ok(Event::Resize(..))) => {
+                        state.aspect = cell_aspect();
+                        state.generation += 1;
+                    }
                     Some(Ok(_)) => {}
                     Some(Err(err)) => return Err(err).context("cannot read terminal input"),
                     None => break,
@@ -221,11 +318,44 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     Ok(())
 }
 
+fn frame_interval(fps: u32) -> tokio::time::Interval {
+    let mut frames = tokio::time::interval(Duration::from_secs_f64(1.0 / f64::from(fps.max(1))));
+    frames.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    frames
+}
+
+/// Makes `preset` active everywhere: detection, notifications, the eye and pacing.
+fn apply_preset(
+    state: &mut State,
+    preset: Preset,
+    detection: &watch::Sender<Preset>,
+    notify: &watch::Sender<eyemon_core::preset::Notify>,
+    pace: &mut Pace,
+    adaptive: bool,
+) {
+    let Ok(mapping) = preset.resolved_mapping() else {
+        return;
+    };
+    state.mapping = mapping;
+    let _ = detection.send(preset.clone());
+    let _ = notify.send(preset.notify.clone());
+    if adaptive {
+        *pace = Pace::new(
+            preset.eye.fps_max,
+            preset.eye.fps_eco,
+            preset.eye.eco_cpu_pct,
+        );
+        state.eco = false;
+    }
+    state.preset = preset;
+    state.generation += 1;
+}
+
 /// Starts every source and the state task; returns the snapshot stream.
 /// New events (level changes, anomalies, source health) go to `events`.
 fn spawn_state(
     config: &Config,
-    preset: &Preset,
+    mut preset: watch::Receiver<Preset>,
     simulate: Option<Scenario>,
     events: broadcast::Sender<SysEvent>,
 ) -> Result<watch::Receiver<Arc<Snapshot>>> {
@@ -233,6 +363,8 @@ fn spawn_state(
     let (tx, mut rx) = mpsc::channel::<SourceMsg>(256);
     let wake_dgpu = config.gpu.wake_dgpu;
 
+    // Subscribe first, so notes sent from here on reach the events panel.
+    let mut notes = events.subscribe();
     let mut factories: Vec<(SourceId, Duration, Factory)> = vec![
         (
             SourceId::System,
@@ -274,7 +406,7 @@ fn spawn_state(
         ));
     }
 
-    let mut engine = StateEngine::new(history_len(config), preset);
+    let mut engine = StateEngine::new(history_len(config), &preset.borrow_and_update());
     for (id, interval, factory) in factories {
         engine.register(id, interval);
         eyemon_sources::spawn(id, factory, tx.clone())
@@ -283,7 +415,6 @@ fn spawn_state(
     drop(tx);
 
     let (snap_tx, snap_rx) = watch::channel(Arc::new(engine.snapshot(Instant::now())));
-    let mut notes = events.subscribe();
     tokio::spawn(async move {
         let mut health = tokio::time::interval(HEALTH_EVERY);
         health.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -299,6 +430,10 @@ fn spawn_state(
                     new_events
                 }
                 _ = health.tick() => engine.check_health(Instant::now()),
+                Ok(()) = preset.changed() => {
+                    engine.set_preset(&preset.borrow_and_update());
+                    Vec::new()
+                }
                 // Notes from elsewhere in the app also belong in the events panel.
                 note = notes.recv() => {
                     if let Ok(note) = note
@@ -364,6 +499,9 @@ where
 enum Flow {
     Continue,
     Quit,
+    /// Switch to the preset on this key (1–9).
+    Preset(u8),
+    ToggleNotify,
 }
 
 fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
@@ -395,6 +533,8 @@ fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
             }
         }
         KeyCode::Char('/') => ui.editing_filter = true,
+        KeyCode::Char('n') => return Flow::ToggleNotify,
+        KeyCode::Char(c @ '1'..='9') => return Flow::Preset(c as u8 - b'0'),
         KeyCode::Esc => ui.filter.clear(),
         KeyCode::Tab => ui.detail = ui.detail.step(true),
         KeyCode::BackTab => ui.detail = ui.detail.step(false),

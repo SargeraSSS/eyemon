@@ -78,6 +78,9 @@ struct Tracker {
     last_at: Option<Instant>,
     last_value: Option<f32>,
     anomalous_since: Option<Instant>,
+    /// Since when z is above `z_enter` / below `z_exit`.
+    over_since: Option<Instant>,
+    under_since: Option<Instant>,
     /// Continuous time above warn / crit, and below the clear bounds.
     above_warn: Option<Instant>,
     above_crit: Option<Instant>,
@@ -99,6 +102,8 @@ impl Tracker {
             last_at: None,
             last_value: None,
             anomalous_since: None,
+            over_since: None,
+            under_since: None,
             above_warn: None,
             above_crit: None,
             below_clear: None,
@@ -126,7 +131,8 @@ impl Detector {
         d
     }
 
-    /// Switches parameters; baselines and levels are kept.
+    /// Switches parameters. Baselines are kept; levels start over, since they
+    /// were reached under other thresholds, and rise again after their hold.
     pub fn set_preset(&mut self, preset: &Preset) {
         self.detect = preset.detect.clone();
         self.rules = preset
@@ -134,6 +140,13 @@ impl Detector {
             .into_iter()
             .map(|r| (r.metric, r))
             .collect();
+        for t in self.trackers.values_mut() {
+            t.status.level = Level::Calm;
+            t.above_warn = None;
+            t.above_crit = None;
+            t.below_clear = None;
+            t.below_warn = None;
+        }
     }
 
     /// Feeds one value; returns events for level changes and anomalies.
@@ -177,7 +190,17 @@ impl Detector {
         let z = t.status.z;
         let step = t.last_value.map(|prev| value - prev);
         t.last_value = Some(value);
-        if !t.status.anomalous && warmed && z.abs() > detect.z_enter {
+        // Only "more than usual" matters: every metric here is worse when higher.
+        // A deviation must last `hold_s` to count, so a compile or a page load
+        // (seconds of 100 % CPU) is not news.
+        let over = warmed && z > detect.z_enter;
+        mark(&mut t.over_since, over, at);
+        mark(&mut t.under_since, z < detect.z_exit, at);
+        let hold = Duration::from_secs_f32(detect.hold_s);
+        let held = |since: Option<Instant>, need: Duration| {
+            since.is_some_and(|s| at.saturating_duration_since(s) >= need)
+        };
+        if !t.status.anomalous && held(t.over_since, hold) {
             t.status.anomalous = true;
             t.anomalous_since = Some(at);
             events.push(Event {
@@ -187,7 +210,7 @@ impl Detector {
                 text: format!("unusual: {} (z {z:+.1})", fmt_value(metric, value)),
                 kind: EventKind::Anomaly { metric, z },
             });
-        } else if t.status.anomalous && z.abs() < detect.z_exit {
+        } else if t.status.anomalous && held(t.under_since, hold / 2) {
             t.status.anomalous = false;
             t.anomalous_since = None;
             events.push(Event {
@@ -217,7 +240,8 @@ impl Detector {
                 kind: EventKind::AnomalyEnded { metric },
             });
         }
-        if !t.status.anomalous && t.status.level == Level::Calm {
+        // The baseline also waits while a deviation is still being held.
+        if !t.status.anomalous && !over && t.status.level == Level::Calm {
             t.ewma.update(value, step, dt, detect.half_life_s);
         }
         events
@@ -255,16 +279,19 @@ impl Detector {
     }
 }
 
+/// Remembers since when `cond` holds.
+fn mark(slot: &mut Option<Instant>, cond: bool, at: Instant) {
+    if cond {
+        slot.get_or_insert(at);
+    } else {
+        *slot = None;
+    }
+}
+
 /// Moves the level up after `hold` above a threshold, and down after `hold / 2`
 /// below the clear bound (critical clears below warn).
 fn next_level(t: &mut Tracker, rule: &ResolvedRule, x: f32, at: Instant) -> Level {
-    let track = |slot: &mut Option<Instant>, cond: bool| {
-        if cond {
-            slot.get_or_insert(at);
-        } else {
-            *slot = None;
-        }
-    };
+    let track = |slot: &mut Option<Instant>, cond: bool| mark(slot, cond, at);
     track(&mut t.above_warn, x >= rule.warn);
     track(&mut t.above_crit, x >= rule.crit);
     track(&mut t.below_clear, x < rule.clear);
@@ -349,7 +376,7 @@ mod tests {
 
     fn preset(rules: &str) -> Preset {
         Preset::from_toml_str(&format!(
-            "name = \"t\"\n[detect]\nhalf_life_s = 10\nz_enter = 3.0\nz_exit = 1.5\n{rules}"
+            "name = \"t\"\n[detect]\nhalf_life_s = 10\nz_enter = 3.0\nz_exit = 1.5\nhold_s = 5\n{rules}"
         ))
         .unwrap()
     }
@@ -406,7 +433,7 @@ mod tests {
         let mut d = Detector::new(&preset(""));
         let t0 = Instant::now();
         let mut values: Vec<f32> = noise(120, 3).iter().map(|n| 20.0 + n).collect();
-        values.extend([95.0; 10]);
+        values.extend([95.0; 20]);
         values.extend(noise(60, 5).iter().map(|n| 20.0 + n));
         let events = feed(&mut d, MetricId::CpuTotal, t0, 0, &values);
         let kinds: Vec<_> = events
@@ -421,16 +448,19 @@ mod tests {
 
     #[test]
     fn a_slow_leak_does_not_become_normal() {
-        let mut d = Detector::new(&preset(""));
+        // Realistic settings: a two-minute half-life.
+        let p = Preset::from_toml_str("name = \"t\"\n[detect]\nhalf_life_s = 120\nhold_s = 10")
+            .unwrap();
+        let mut d = Detector::new(&p);
         let t0 = Instant::now();
-        let flat: Vec<f32> = noise(100, 9).iter().map(|n| 50.0 + 0.3 * n).collect();
+        let flat: Vec<f32> = noise(300, 9).iter().map(|n| 50.0 + 0.3 * n).collect();
         feed(&mut d, MetricId::RamPct, t0, 0, &flat);
-        // RAM climbs 0.5 %/s for 60 s.
-        let leak: Vec<f32> = (0..60).map(|i| 50.0 + i as f32 * 0.5).collect();
-        feed(&mut d, MetricId::RamPct, t0, 100, &leak);
+        // RAM climbs 0.2 %/s (12 %/min) for two minutes.
+        let leak: Vec<f32> = (0..120).map(|i| 50.0 + i as f32 * 0.2).collect();
+        let events = feed(&mut d, MetricId::RamPct, t0, 300, &leak);
         let s = d.status(MetricId::RamPct).unwrap();
         assert!(s.anomalous, "the leak was absorbed: z = {}", s.z);
-        assert!(s.z > 10.0);
+        assert_eq!(events.len(), 1, "{events:?}");
     }
 
     #[test]
@@ -541,6 +571,34 @@ mod tests {
             }
         ));
         assert!(events[0].text.contains("MB/s"), "{}", events[0].text);
+    }
+
+    #[test]
+    fn short_bursts_and_drops_are_not_anomalies() {
+        let mut d = Detector::new(&preset(""));
+        let t0 = Instant::now();
+        let mut values: Vec<f32> = noise(60, 4).iter().map(|n| 20.0 + n).collect();
+        // A 3 s build burst, a quiet minute, then a drop to zero.
+        values.extend([100.0; 3]);
+        values.extend(noise(60, 6).iter().map(|n| 20.0 + n));
+        values.extend([0.0; 30]);
+        let events = feed(&mut d, MetricId::CpuTotal, t0, 0, &values);
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn a_new_preset_re_evaluates_levels() {
+        let mut d = Detector::new(&preset(TEMP_RULE));
+        let t0 = Instant::now();
+        feed(&mut d, MetricId::CpuTemp, t0, 0, &[99.0; 25]);
+        assert_eq!(d.worst().0, Level::Critical);
+        let gaming =
+            preset("[[rule]]\nmetric = \"cpu_temp\"\nwarn = 95\ncrit = 100\nhold_s = 20\n");
+        d.set_preset(&gaming);
+        assert_eq!(d.worst().0, Level::Calm);
+        let events = feed(&mut d, MetricId::CpuTemp, t0, 25, &[99.0; 25]);
+        assert_eq!(d.worst().0, Level::Alert);
+        assert_eq!(events.len(), 1);
     }
 
     #[test]

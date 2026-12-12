@@ -56,6 +56,8 @@ pub struct Detect {
     pub half_life_s: f32,
     pub z_enter: f32,
     pub z_exit: f32,
+    /// How long z must stay above `z_enter` to count as an anomaly.
+    pub hold_s: f32,
     /// Floor for σ as a fraction of the metric's natural scale.
     pub min_std_frac: f32,
 }
@@ -66,7 +68,8 @@ impl Default for Detect {
             half_life_s: 120.0,
             z_enter: 3.2,
             z_exit: 1.5,
-            min_std_frac: 0.01,
+            hold_s: 10.0,
+            min_std_frac: 0.03,
         }
     }
 }
@@ -248,6 +251,9 @@ impl Preset {
                 "detect.z_enter",
                 "must be greater than z_exit, both positive",
             ));
+        }
+        if !(0.0..=600.0).contains(&d.hold_s) {
+            return Err(invalid("detect.hold_s", "must be 0–600 seconds"));
         }
         if !(0.0..1.0).contains(&d.min_std_frac) {
             return Err(invalid("detect.min_std_frac", "must be in 0..1"));

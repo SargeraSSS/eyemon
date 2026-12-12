@@ -21,6 +21,7 @@ crossterm.workspace = true
 tokio.workspace = true
 futures-util.workspace = true
 chrono.workspace = true
+notify-rust.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

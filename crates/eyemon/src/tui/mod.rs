@@ -184,7 +184,20 @@ fn draw_header(buf: &mut Buffer, area: Rect, state: &State) {
 
     let clock = &state.clock;
     let level = state.snap.level;
+    let mut flags = Vec::new();
+    if state.eco {
+        flags.push("eco");
+    }
+    if !state.notify.load(std::sync::atomic::Ordering::Relaxed) {
+        flags.push("muted");
+    }
+    let flags = if flags.is_empty() {
+        String::new()
+    } else {
+        format!("{}  ", flags.join(" · "))
+    };
     let right = Line::from(vec![
+        Span::styled(flags, fg(theme.muted)),
         Span::styled(format!("● {}", level_label(level)), fg(theme.status(level))),
         Span::styled(format!("  {clock} "), fg(theme.muted)),
     ]);
@@ -211,6 +224,15 @@ fn draw_footer(buf: &mut Buffer, area: Rect, state: &State) {
         add("e", "eye");
         add("s", "sort");
         add("/", "filter");
+        add("1-9", "preset");
+        add(
+            "n",
+            if state.notify.load(std::sync::atomic::Ordering::Relaxed) {
+                "mute"
+            } else {
+                "unmute"
+            },
+        );
         if area.width < WIDE {
             add("tab", "panel");
         }
@@ -348,6 +370,10 @@ mod tests {
             mapping: eyemon_core::preset::Preset::default_preset()
                 .resolved_mapping()
                 .unwrap(),
+            presets: Vec::new(),
+            notify: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            eco: false,
+            generation: 0,
             theme: Theme::from_omarchy_toml("solitude", SOLITUDE).unwrap(),
             shader: Box::new(ProtoEye::new()),
             mood: Mood::new(1),

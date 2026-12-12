@@ -187,6 +187,7 @@ impl StateEngine {
     /// Switches detection parameters (a new preset); history and levels stay.
     pub fn set_preset(&mut self, preset: &Preset) {
         self.detector.set_preset(preset);
+        self.update_level(Instant::now());
     }
 
     /// Stores the reading and returns the metric values it carries.

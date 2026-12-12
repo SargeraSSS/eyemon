@@ -19,6 +19,7 @@ futures-util = "0.3"
 sysinfo = "0.40"
 insta = "1.49"
 proptest = "1.12"
+notify-rust = { version = "4.17", default-features = false, features = ["d"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6", features = ["derive"] }
 directories = "6"

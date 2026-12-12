@@ -2,8 +2,11 @@ mod app;
 mod eye;
 mod journal;
 mod logs;
+mod notifier;
+mod pace;
 mod paths;
 mod presets;
+mod reload;
 mod theme;
 mod tui;
 
@@ -40,6 +43,10 @@ struct Cli {
     /// No saccades and no idle gaze wandering.
     #[arg(long)]
     calm_motion: bool,
+
+    /// Do not send desktop notifications (toggle at runtime with `n`).
+    #[arg(long)]
+    no_notify: bool,
 
     /// Draw the eye with half blocks: twice the vertical resolution, no ASCII look.
     #[arg(long)]
@@ -123,6 +130,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let opts = app::RunOptions {
                 fps: cli.fps,
                 calm_motion: cli.calm_motion,
+                no_notify: cli.no_notify,
                 half_blocks: cli.half_blocks,
                 simulate: cli.simulate,
             };

@@ -30,7 +30,10 @@ impl ProcessSource {
 }
 
 fn refresh_kind() -> ProcessRefreshKind {
+    // Without tasks: walking /proc/PID/task for every process (all threads) is
+    // the expensive part of a refresh, and threads are not shown anyway.
     ProcessRefreshKind::nothing()
+        .without_tasks()
         .with_cpu()
         .with_memory()
         .with_user(UpdateKind::OnlyIfNotSet)
