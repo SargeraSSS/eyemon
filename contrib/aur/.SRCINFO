@@ -1,0 +1,33 @@
+pkgbase = eyemon-git
+	pkgdesc = Terminal system monitor with a living ASCII eye
+	pkgver = 0.1.0.r37.g83defc4
+	pkgrel = 1
+	url = https://github.com/SargeraSSS/eyemon
+	arch = x86_64
+	arch = aarch64
+	license = MIT OR Apache-2.0
+	makedepends = cargo
+	makedepends = git
+	options = !lto
+	source = eyemon::git+https://github.com/SargeraSSS/eyemon.git
+	sha256sums = SKIP
+
+pkgname = eyemon-git
+	pkgdesc = Terminal system monitor with a living ASCII eye
+	depends = gcc-libs
+	depends = glibc
+	depends = dbus
+	optdepends = pipewire: zen mode listens to what the system plays (pw-record)
+	optdepends = libpulse: zen mode without PipeWire (parec)
+	optdepends = openssh: remote hosts with node_exporter over SSH
+	optdepends = jq: the eyemon-open and eyemon-wallpaper launchers
+	optdepends = nvidia-utils: NVIDIA GPU metrics
+	provides = eyemon
+	conflicts = eyemon
+
+pkgname = eyemon-agent-git
+	pkgdesc = Agent that streams system metrics to eyemon over gRPC and TLS
+	depends = gcc-libs
+	depends = glibc
+	provides = eyemon-agent
+	conflicts = eyemon-agent

@@ -51,11 +51,24 @@ Linux only for now.
 
 ## Install
 
-Rust 1.89 or newer, and the D-Bus library for notifications (`dbus` on Arch,
-`libdbus-1-dev` on Debian and Ubuntu).
+**Arch Linux.** [`contrib/aur/PKGBUILD`](contrib/aur/PKGBUILD) builds
+`eyemon-git` (the monitor and its launchers) and `eyemon-agent-git` (the agent
+and its systemd unit) from the latest commit:
 
 ```sh
-cargo install --path crates/eyemon
+git clone https://github.com/SargeraSSS/eyemon && cd eyemon/contrib/aur
+makepkg -si
+```
+
+**Prebuilt binaries.** Each release has `eyemon` and `eyemon-agent` for x86_64
+and aarch64 Linux (glibc 2.35 or newer), with the contrib files and a SHA-256
+sum: see [Releases](https://github.com/SargeraSSS/eyemon/releases).
+
+**From source.** Rust 1.89 or newer, and the D-Bus library for notifications
+(`dbus` on Arch, `libdbus-1-dev` on Debian and Ubuntu).
+
+```sh
+cargo install --git https://github.com/SargeraSSS/eyemon eyemon
 eyemon
 ```
 
