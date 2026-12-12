@@ -32,9 +32,11 @@ jobs:
         run: cargo build --release --locked -p eyemon -p eyemon-agent
       - name: Package
         run: |
-          name=eyemon-${GITHUB_REF_NAME}-${{ matrix.target }}
+          # No version in the name: install.sh downloads releases/latest/download/<name>.
+          name=eyemon-${{ matrix.target }}
           mkdir -p "$name"
           cp target/release/eyemon target/release/eyemon-agent "$name/"
+          echo "${GITHUB_REF_NAME}" > "$name/VERSION"
           cp -r README.md LICENSE-MIT LICENSE-APACHE contrib presets "$name/"
           rm -rf "$name/contrib/aur"
           tar -czf "$name.tar.gz" "$name"
