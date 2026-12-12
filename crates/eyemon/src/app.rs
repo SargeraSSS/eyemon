@@ -164,7 +164,12 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     let mapping = preset
         .resolved_mapping()
         .context("invalid preset mapping")?;
-    let host = hostname();
+    // A demo must not show the real machine.
+    let host = if opts.simulate.is_some() {
+        "demo".to_owned()
+    } else {
+        hostname()
+    };
 
     let (events_tx, _) = broadcast::channel::<SysEvent>(64);
     // A simulation must not leave fake incidents in the real journal.
@@ -418,7 +423,10 @@ fn spawn_state(
     ];
     if let Some(scenario) = simulate {
         for (id, interval, factory) in &mut factories {
-            if matches!(id, SourceId::System | SourceId::Sensors | SourceId::Gpu) {
+            if matches!(
+                id,
+                SourceId::System | SourceId::Sensors | SourceId::Gpu | SourceId::Processes
+            ) {
                 let (id, interval) = (*id, *interval);
                 *factory = boxed(move || Ok(SimSource::new(id, scenario, interval)));
             }

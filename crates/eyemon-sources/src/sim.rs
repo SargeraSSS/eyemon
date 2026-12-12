@@ -4,8 +4,10 @@
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
+
 use eyemon_core::reading::{
-    DiskInfo, GpuReading, GpuStats, Reading, SensorReading, SourceId, SystemReading,
+    DiskInfo, GpuReading, GpuStats, ProcInfo, Reading, SensorReading, SourceId, SystemReading,
 };
 
 use crate::{Source, SourceError};
@@ -100,6 +102,54 @@ impl Scenario {
     }
 }
 
+/// A made-up process list that fits the scenario: who is heating the CPU,
+/// who is leaking, so a demo never shows the real machine's processes.
+fn processes(scenario: Scenario, f: &Frame) -> Arc<[ProcInfo]> {
+    const TOTAL: f32 = (16 * GIB) as f32;
+    let busy = (f.cpu - 15.0).max(0.0);
+    let (hot, leak, net) = match scenario {
+        Scenario::Overheat => (busy * 11.0, 0.0, 0.0),
+        Scenario::Leak => (0.0, (f.ram_pct - 45.0).max(0.0), 0.0),
+        Scenario::Storm => (0.0, 0.0, f.net_mb.min(40.0)),
+        Scenario::Calm => (0.0, 0.0, 0.0),
+    };
+    let rows: [(u32, &str, f32, f32, &str); 10] = [
+        (
+            4211,
+            "cc1plus",
+            hot,
+            0.6,
+            "cc1plus -O2 -c src/render/scene.cpp",
+        ),
+        (3890, "node", 1.5, 3.5 + leak, "node server.js --port 3000"),
+        (2077, "firefox", 4.0, 6.2, "firefox"),
+        (2140, "Hyprland", 2.5, 1.6, "Hyprland"),
+        (3011, "rsync", net, 0.1, "rsync -a photos/ backup:photos/"),
+        (1820, "pipewire", 0.8, 0.3, "pipewire"),
+        (2533, "nvim", 0.5, 0.9, "nvim src/main.rs"),
+        (2990, "eyemon", 1.0, 0.2, "eyemon"),
+        (1402, "foot", 0.4, 0.3, "foot --server"),
+        (
+            911,
+            "NetworkManager",
+            0.1,
+            0.1,
+            "NetworkManager --no-daemon",
+        ),
+    ];
+    rows.iter()
+        .map(|&(pid, name, cpu, mem, cmd)| ProcInfo {
+            pid,
+            user: "demo".into(),
+            cpu_pct: cpu,
+            mem_bytes: (mem / 100.0 * TOTAL) as u64,
+            mem_pct: mem,
+            name: name.into(),
+            cmd: cmd.into(),
+        })
+        .collect()
+}
+
 /// One simulated source; which one is decided by `id`.
 pub struct SimSource {
     id: SourceId,
@@ -174,6 +224,7 @@ impl Source for SimSource {
                 clock_mhz: Some(1500),
                 processes: 3,
             })),
+            SourceId::Processes => Reading::Processes(processes(self.scenario, &f)),
             other => {
                 return Err(SourceError::Unavailable(format!(
                     "{other} is not simulated"
