@@ -1,6 +1,11 @@
-//! Terminal UI: layout and panels.
+//! Terminal UI: the dashboard layout.
+//!
+//! Wide terminals (≥ 120 columns) get the full dashboard from the spiral
+//! reference; narrow ones get the eye, one-line summaries and one detail panel
+//! at a time (cycled with Tab).
 
-use std::collections::VecDeque;
+pub mod panels;
+pub mod widgets;
 
 use eyemon_core::color::Color;
 use eyemon_core::model::Level;
@@ -9,12 +14,14 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color as TuiColor, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Block;
 
-use crate::app::{EyeMode, State};
+use crate::app::{Detail, EyeMode, State};
 use crate::eye::{self, EyeView};
+use widgets::{fg, panel, render_panel};
 
-const SPARK: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+/// Below this width the compact layout is used.
+pub const WIDE: u16 = 120;
 
 /// Converts a core color into a ratatui color.
 pub fn to_tui(color: Color) -> TuiColor {
@@ -26,75 +33,138 @@ pub fn to_tui(color: Color) -> TuiColor {
 }
 
 pub fn draw(frame: &mut Frame<'_>, state: &mut State) {
-    let theme = &state.theme;
     let area = frame.area();
-    frame.render_widget(
+    let buf = frame.buffer_mut();
+    render(buf, area, state);
+}
+
+/// Draws the whole screen into `buf`; separate from [`draw`] for snapshot tests.
+pub fn render(buf: &mut Buffer, area: Rect, state: &mut State) {
+    let theme = &state.theme;
+    ratatui::widgets::Widget::render(
         Block::new().style(Style::new().bg(to_tui(theme.bg)).fg(to_tui(theme.fg))),
         area,
+        buf,
     );
-
-    let footer = match state.eye_mode {
-        EyeMode::Full => 1,
-        _ => 3,
-    };
-    let [header, body, footer_area] = Layout::vertical([
+    let [header, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
-        Constraint::Length(footer),
+        Constraint::Length(1),
     ])
     .areas(area);
+    draw_header(buf, header, state);
+    draw_footer(buf, footer, state);
 
-    draw_header(frame.buffer_mut(), header, state);
-    if state.eye_mode != EyeMode::Hidden {
-        let view = EyeView {
-            mood: &state.mood,
-            theme: &state.theme,
-            aspect: state.aspect,
-            t: state.t,
-            half_blocks: state.half_blocks,
-        };
-        eye::render(frame.buffer_mut(), body, state.shader.as_mut(), &view);
-    }
-    let theme = &state.theme;
-
-    let [metrics, keys] = if footer > 1 {
-        Layout::vertical([Constraint::Length(2), Constraint::Length(1)]).areas(footer_area)
+    if state.ui.eye_mode == EyeMode::Full {
+        draw_eye(buf, body, state, false);
+    } else if area.width >= WIDE {
+        wide(buf, body, state);
     } else {
-        [Rect::default(), footer_area]
-    };
-    if !metrics.is_empty() {
-        let [cpu, ram] = Layout::vertical([Constraint::Length(1); 2]).areas(metrics);
-        draw_metric(
-            frame.buffer_mut(),
-            cpu,
-            "CPU",
-            state.basic.cpu_pct,
-            &state.cpu_hist,
-            state,
-        );
-        draw_metric(
-            frame.buffer_mut(),
-            ram,
-            "RAM",
-            state.basic.ram_pct,
-            &state.ram_hist,
-            state,
-        );
+        compact(buf, body, state);
     }
-    let key = Style::new().fg(to_tui(theme.accent));
-    let label = Style::new().fg(to_tui(theme.muted));
-    let keys_line = Line::from(vec![
-        Span::styled(" q", key),
-        Span::styled(" quit   ", label),
-        Span::styled("e", key),
-        Span::styled(" eye", label),
-    ]);
-    frame.render_widget(Paragraph::new(keys_line), keys);
+}
+
+fn wide(buf: &mut Buffer, area: Rect, state: &mut State) {
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).areas(area);
+
+    let cores = state
+        .snap
+        .system
+        .as_ref()
+        .map_or(4, |s| s.cores.len().div_ceil(2)) as u16;
+    let disks = state.snap.system.as_ref().map_or(1, |s| s.disks.len()) as u16;
+    let zram = u16::from(state.snap.zram.is_some_and(|z| z.orig_bytes >= 1 << 20));
+    let [cpu, gpu, mem, net, events] = Layout::vertical([
+        Constraint::Min(cores + 6),
+        Constraint::Length(6),
+        Constraint::Length(2 + 2 + zram + disks + 2),
+        Constraint::Length(8),
+        Constraint::Min(5),
+    ])
+    .areas(left);
+    panels::cpu(buf, cpu, state);
+    panels::gpu(buf, gpu, state);
+    panels::memory(buf, mem, state);
+    panels::network(buf, net, state);
+    panels::events(buf, events, state);
+
+    if state.ui.eye_mode == EyeMode::Hidden {
+        let [targets, procs] =
+            Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(right);
+        panels::targets(buf, targets, state);
+        panels::processes(buf, procs, state);
+    } else {
+        let [eye_area, targets, procs] = Layout::vertical([
+            Constraint::Percentage(46),
+            Constraint::Length(3),
+            Constraint::Min(6),
+        ])
+        .areas(right);
+        draw_eye(buf, eye_area, state, true);
+        panels::targets(buf, targets, state);
+        panels::processes(buf, procs, state);
+    }
+}
+
+fn compact(buf: &mut Buffer, area: Rect, state: &mut State) {
+    let eye_h = if state.ui.eye_mode == EyeMode::Hidden {
+        0
+    } else {
+        area.height * 2 / 5
+    };
+    let [eye_area, summary, detail] = Layout::vertical([
+        Constraint::Length(eye_h),
+        Constraint::Length(4),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+    if eye_h > 0 {
+        draw_eye(buf, eye_area, state, true);
+    }
+    panels::summary(buf, summary, state);
+    match state.ui.detail {
+        Detail::Processes => panels::processes(buf, detail, state),
+        Detail::Cpu => panels::cpu(buf, detail, state),
+        Detail::Gpu => panels::gpu(buf, detail, state),
+        Detail::Memory => panels::memory(buf, detail, state),
+        Detail::Network => panels::network(buf, detail, state),
+        Detail::Events => panels::events(buf, detail, state),
+    }
+}
+
+fn draw_eye(buf: &mut Buffer, area: Rect, state: &mut State, framed: bool) {
+    let inner = if framed {
+        let title = format!("mood · {}", state.shader.name());
+        let note = level_label(state.snap.level).to_lowercase();
+        let block = panel(&state.theme, &title, Some(note), false);
+        let inner = render_panel(buf, area, block);
+        if inner.height > 2 {
+            let caption = "pupil cpu · vessels ram · iris net";
+            let line = Line::styled(caption, fg(state.theme.muted)).centered();
+            buf.set_line(inner.x, inner.bottom() - 1, &line, inner.width);
+            Rect {
+                height: inner.height - 1,
+                ..inner
+            }
+        } else {
+            inner
+        }
+    } else {
+        area
+    };
+    let view = EyeView {
+        mood: &state.mood,
+        theme: &state.theme,
+        aspect: state.aspect,
+        t: state.t,
+        half_blocks: state.half_blocks,
+    };
+    eye::render(buf, inner, state.shader.as_mut(), &view);
 }
 
 fn draw_header(buf: &mut Buffer, area: Rect, state: &State) {
     let theme = &state.theme;
-    let muted = Style::new().fg(to_tui(theme.muted));
     let left = Line::from(vec![
         Span::styled(
             " eyemon ",
@@ -104,29 +174,48 @@ fn draw_header(buf: &mut Buffer, area: Rect, state: &State) {
         ),
         Span::styled(
             format!(
-                "local · preset {} · theme {} · eye {}",
-                state.config.preset,
-                theme.name,
-                state.shader.name()
+                "{} · preset {} · theme {}",
+                state.host, state.config.preset, theme.name
             ),
-            muted,
+            fg(theme.muted),
         ),
     ]);
     buf.set_line(area.x, area.y, &left, area.width);
 
-    let clock = chrono::Local::now().format("%H:%M:%S").to_string();
-    let status = level_label(state.level);
+    let clock = &state.clock;
+    let level = state.snap.level;
     let right = Line::from(vec![
-        Span::styled(
-            format!("● {status}"),
-            Style::new().fg(to_tui(theme.status(state.level))),
-        ),
-        Span::styled(format!("  {clock} "), muted),
+        Span::styled(format!("● {}", level_label(level)), fg(theme.status(level))),
+        Span::styled(format!("  {clock} "), fg(theme.muted)),
     ]);
     let width = right.width() as u16;
     if area.width > width + 2 {
         buf.set_line(area.right() - width, area.y, &right, width);
     }
+}
+
+fn draw_footer(buf: &mut Buffer, area: Rect, state: &State) {
+    let theme = &state.theme;
+    let key = fg(theme.accent);
+    let label = fg(theme.muted);
+    let mut spans = Vec::new();
+    let mut add = |k: &str, l: &str| {
+        spans.push(Span::styled(format!(" {k}"), key));
+        spans.push(Span::styled(format!(" {l}  "), label));
+    };
+    if state.ui.editing_filter {
+        add("enter", "keep filter");
+        add("esc", "clear filter");
+    } else {
+        add("q", "quit");
+        add("e", "eye");
+        add("s", "sort");
+        add("/", "filter");
+        if area.width < WIDE {
+            add("tab", "panel");
+        }
+    }
+    buf.set_line(area.x, area.y, &Line::from(spans), area.width);
 }
 
 fn level_label(level: Level) -> &'static str {
@@ -138,54 +227,184 @@ fn level_label(level: Level) -> &'static str {
     }
 }
 
-/// ` CPU ▁▂▃▅▇  27%`: label, sparkline over the history, current value.
-fn draw_metric(
-    buf: &mut Buffer,
-    area: Rect,
-    label: &str,
-    value: f32,
-    hist: &VecDeque<f32>,
-    state: &State,
-) {
-    let theme = &state.theme;
-    if area.width < 16 {
-        return;
-    }
-    let value_text = format!("{:>4.0}% ", value);
-    let spark_w = (area.width as usize).saturating_sub(6 + value_text.len());
-    let spark = sparkline(hist, spark_w, 100.0);
-    let line = Line::from(vec![
-        Span::styled(format!(" {label:<4} "), Style::new().fg(to_tui(theme.fg))),
-        Span::styled(
-            format!("{spark:>spark_w$}"),
-            Style::new().fg(to_tui(theme.accent)),
-        ),
-        Span::styled(value_text, Style::new().fg(to_tui(theme.fg))),
-    ]);
-    buf.set_line(area.x, area.y, &line, area.width);
-}
-
-/// The last `width` values as block characters, scaled to `max`.
-pub fn sparkline(hist: &VecDeque<f32>, width: usize, max: f32) -> String {
-    let skip = hist.len().saturating_sub(width);
-    hist.iter()
-        .skip(skip)
-        .map(|v| {
-            let level = (v / max).clamp(0.0, 1.0);
-            SPARK[((level * 7.0).round() as usize).min(7)]
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use eyemon_core::config::Config;
+    use eyemon_core::mood::Mood;
+    use eyemon_core::reading::{
+        DiskInfo, GpuReading, GpuStats, ProcInfo, Reading, SensorReading, SourceId, SourceMsg,
+        SystemReading, ZramReading,
+    };
+    use eyemon_core::state::StateEngine;
+    use eyemon_core::theme::Theme;
+
+    use crate::app::Ui;
+    use crate::eye::ProtoEye;
+
+    const SOLITUDE: &str = include_str!("../../../../tests/fixtures/themes/solitude.toml");
+    const GIB: u64 = 1 << 30;
+
+    fn proc(pid: u32, name: &str, cpu: f32, mem_gib: f32) -> ProcInfo {
+        ProcInfo {
+            pid,
+            user: "demo".into(),
+            cpu_pct: cpu,
+            mem_bytes: (mem_gib * GIB as f32) as u64,
+            mem_pct: mem_gib / 16.0 * 100.0,
+            name: name.into(),
+            cmd: format!("/usr/bin/{name} --flag"),
+        }
+    }
+
+    /// A machine with a fixed, deterministic history.
+    fn fixture() -> State {
+        let t = Instant::now();
+        let mut e = StateEngine::new(120);
+        for id in SourceId::ALL {
+            e.register(id, Duration::from_secs(1));
+        }
+        let msg = |source, reading| SourceMsg::Sample {
+            source,
+            at: t,
+            reading,
+        };
+        for i in 0..120 {
+            let wave = (i as f32 * 0.2).sin() * 0.5 + 0.5;
+            e.on_msg(msg(
+                SourceId::System,
+                Reading::System(SystemReading {
+                    cpu_pct: 20.0 + 60.0 * wave,
+                    cores: (0..12).map(|c| (c * 8) as f32).collect(),
+                    freq_mhz: 3400,
+                    load: [1.12, 0.98, 0.85],
+                    uptime_s: 12 * 86_400 + 4 * 3600,
+                    ram_total: 16 * GIB,
+                    ram_used: 9 * GIB,
+                    swap_total: 4 * GIB,
+                    swap_used: GIB / 5,
+                    net_rx_bps: 40e6 * f64::from(wave),
+                    net_tx_bps: 6e6,
+                    net_iface: "wlp4s0".into(),
+                    disks: vec![
+                        DiskInfo {
+                            mount: "/".into(),
+                            total: 476 * GIB,
+                            used: 112 * GIB,
+                        },
+                        DiskInfo {
+                            mount: "/data".into(),
+                            total: 476 * GIB,
+                            used: 290 * GIB,
+                        },
+                    ],
+                    disk_read_bps: 18e6,
+                    disk_write_bps: 2e6,
+                }),
+            ));
+            e.on_msg(msg(
+                SourceId::Gpu,
+                Reading::Gpu(GpuReading::Active(GpuStats {
+                    name: "NVIDIA GeForce RTX 3060 Laptop GPU".into(),
+                    util_pct: 70.0 * wave,
+                    vram_used: 3 * GIB,
+                    vram_total: 6 * GIB,
+                    temp_c: 71.0,
+                    power_w: 80.0,
+                    power_limit_w: Some(115.0),
+                    clock_mhz: Some(1700),
+                    processes: 4,
+                })),
+            ));
+        }
+        e.on_msg(msg(
+            SourceId::Sensors,
+            Reading::Sensors(SensorReading {
+                cpu_temp: Some(88.0),
+                nvme_temp: Some(41.0),
+                fans: vec![("Fan 1".into(), 4100), ("Fan 2".into(), 4300)],
+            }),
+        ));
+        e.on_msg(msg(
+            SourceId::Zram,
+            Reading::Zram(ZramReading {
+                orig_bytes: 2 * GIB,
+                mem_used: GIB / 2,
+                ..Default::default()
+            }),
+        ));
+        e.on_msg(msg(
+            SourceId::Processes,
+            Reading::Processes(Arc::from(vec![
+                proc(2184, "game", 312.0, 5.5),
+                proc(1247, "Hyprland", 6.8, 0.3),
+                proc(3021, "firefox", 4.1, 2.1),
+            ])),
+        ));
+        State {
+            config: Config::default(),
+            theme: Theme::from_omarchy_toml("solitude", SOLITUDE).unwrap(),
+            shader: Box::new(ProtoEye::new()),
+            mood: Mood::new(1),
+            snap: Arc::new(e.snapshot(t)),
+            ui: Ui::default(),
+            aspect: 2.0,
+            half_blocks: false,
+            t: 1.0,
+            host: "testbox".into(),
+            clock: "12:00:00".into(),
+        }
+    }
+
+    fn screen(width: u16, height: u16, state: &mut State) -> String {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        render(&mut buf, area, state);
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 
     #[test]
-    fn sparkline_scales_and_truncates() {
-        let hist: VecDeque<f32> = [0.0, 50.0, 100.0, 200.0].into_iter().collect();
-        assert_eq!(sparkline(&hist, 10, 100.0), "▁▅██");
-        assert_eq!(sparkline(&hist, 2, 100.0), "██");
-        assert_eq!(sparkline(&VecDeque::new(), 5, 100.0), "");
+    fn wide_200x55() {
+        insta::assert_snapshot!(screen(200, 55, &mut fixture()));
+    }
+
+    #[test]
+    fn wide_120x40() {
+        insta::assert_snapshot!(screen(120, 40, &mut fixture()));
+    }
+
+    #[test]
+    fn compact_80x24() {
+        insta::assert_snapshot!(screen(80, 24, &mut fixture()));
+    }
+
+    #[test]
+    fn filter_and_sort_apply_to_processes() {
+        let mut state = fixture();
+        state.ui.sort = crate::app::ProcSort::Mem;
+        state.ui.filter = "fire".into();
+        let text = screen(200, 55, &mut state);
+        assert!(text.contains("by RAM · /fire"));
+        assert!(text.contains("/usr/bin/firefox"));
+        assert!(!text.contains("/usr/bin/game"));
+    }
+
+    #[test]
+    fn tiny_terminals_do_not_panic() {
+        for (w, h) in [(1, 1), (10, 3), (30, 8), (119, 12), (121, 9)] {
+            screen(w, h, &mut fixture());
+        }
     }
 }

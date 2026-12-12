@@ -27,7 +27,12 @@ fn main() {
     for s in &mut sources {
         match s.sample() {
             Ok(eyemon_core::reading::Reading::Processes(p)) => {
-                println!("{}: {} processes, top: {:?}", s.id(), p.len(), p.first().map(|p| (&p.name, p.cpu_pct)))
+                println!(
+                    "{}: {} processes, top: {:?}",
+                    s.id(),
+                    p.len(),
+                    p.first().map(|p| (&p.name, p.cpu_pct))
+                )
             }
             Ok(r) => println!("{}: {r:#?}", s.id()),
             Err(e) => println!("{}: {e}", s.id()),

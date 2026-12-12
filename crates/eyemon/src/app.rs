@@ -1,17 +1,19 @@
-//! The running monitor: terminal setup, the frame loop and input.
+//! The running monitor: wiring of sources, the state task, the frame loop and input.
 
-use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use eyemon_core::config::Config;
-use eyemon_core::model::Level;
+use eyemon_core::model::MetricId;
 use eyemon_core::mood::{Mood, MoodTarget, Motion};
+use eyemon_core::reading::{SourceId, SourceMsg};
+use eyemon_core::state::{Snapshot, StateEngine};
 use eyemon_core::theme::Theme;
-use eyemon_sources::basic::{Basic, BasicSampler};
+use eyemon_sources::{Factory, Source, gpu, processes, sensors, system, zram};
 use futures_util::StreamExt;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::eye::{EyeShader, ProtoEye};
@@ -20,6 +22,8 @@ use crate::tui;
 
 /// Fallback cell aspect (height / width) when the terminal does not report pixels.
 const DEFAULT_ASPECT: f32 = 2.0;
+/// How often the state engine checks source liveness.
+const HEALTH_EVERY: Duration = Duration::from_millis(500);
 
 /// Options that come from the command line rather than the config file.
 #[derive(Debug, Clone, Copy, Default)]
@@ -48,20 +52,71 @@ impl EyeMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProcSort {
+    #[default]
+    Cpu,
+    Mem,
+}
+
+/// Panels that the compact layout shows one at a time (cycled with Tab).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Detail {
+    #[default]
+    Processes,
+    Cpu,
+    Gpu,
+    Memory,
+    Network,
+    Events,
+}
+
+impl Detail {
+    const ORDER: [Detail; 6] = [
+        Detail::Processes,
+        Detail::Cpu,
+        Detail::Gpu,
+        Detail::Memory,
+        Detail::Network,
+        Detail::Events,
+    ];
+
+    fn step(self, forward: bool) -> Self {
+        let i = Self::ORDER.iter().position(|d| *d == self).unwrap_or(0);
+        let n = Self::ORDER.len();
+        Self::ORDER[if forward {
+            (i + 1) % n
+        } else {
+            (i + n - 1) % n
+        }]
+    }
+}
+
+/// UI state that is not metrics.
+#[derive(Debug, Clone, Default)]
+pub struct Ui {
+    pub eye_mode: EyeMode,
+    pub sort: ProcSort,
+    pub filter: String,
+    pub editing_filter: bool,
+    pub detail: Detail,
+}
+
 /// Everything the UI draws from.
 pub struct State {
     pub config: Config,
     pub theme: Theme,
     pub shader: Box<dyn EyeShader>,
     pub mood: Mood,
-    pub basic: Basic,
-    pub cpu_hist: VecDeque<f32>,
-    pub ram_hist: VecDeque<f32>,
-    pub level: Level,
-    pub eye_mode: EyeMode,
+    pub snap: Arc<Snapshot>,
+    pub ui: Ui,
     pub aspect: f32,
     pub half_blocks: bool,
     pub t: f64,
+    /// Host name for the header.
+    pub host: String,
+    /// Wall clock for the header, updated every frame.
+    pub clock: String,
 }
 
 /// Restores the terminal however the loop ends.
@@ -86,23 +141,21 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     let theme = crate::theme::load(paths, &config.theme);
     tracing::info!(theme = %theme.name, truecolor = theme.rgb.is_some(), "theme loaded");
 
-    let basic_rx = spawn_basic_sampler(Duration::from_millis(config.sample_interval_ms))?;
+    let snapshots = spawn_state(&config)?;
     spawn_daily_prune(paths.clone(), config.clone());
 
     let fps = opts.fps.unwrap_or(30).clamp(1, 120);
-    let history = history_len(&config);
     let mut state = State {
         theme,
         shader: Box::new(ProtoEye::new()),
         mood: Mood::new(seed()),
-        basic: Basic::default(),
-        cpu_hist: VecDeque::with_capacity(history),
-        ram_hist: VecDeque::with_capacity(history),
-        level: Level::Calm,
-        eye_mode: EyeMode::default(),
+        snap: snapshots.borrow().clone(),
+        ui: Ui::default(),
         aspect: cell_aspect(),
         half_blocks: opts.half_blocks,
         t: 0.0,
+        host: hostname(),
+        clock: String::new(),
         config,
     };
     let motion = Motion {
@@ -114,7 +167,6 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     let mut events = EventStream::new();
     let mut frames = tokio::time::interval(Duration::from_secs_f64(1.0 / f64::from(fps)));
     frames.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut basic_rx = basic_rx;
     let start = Instant::now();
     let mut last = start;
 
@@ -125,23 +177,16 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                 let dt = now.duration_since(last).as_secs_f32();
                 last = now;
                 state.t = now.duration_since(start).as_secs_f64();
-                let target = MoodTarget::from_basics(state.basic.cpu_pct, state.basic.ram_pct, 0.0, state.level);
+                state.snap = snapshots.borrow().clone();
+                state.clock = chrono::Local::now().format("%H:%M:%S").to_string();
+                let target = mood_target(&state.snap);
                 state.mood.step(&target, dt, state.t, motion);
                 terminal.draw(|frame| tui::draw(frame, &mut state)).context("cannot draw")?;
-            }
-            changed = basic_rx.changed() => {
-                if changed.is_err() {
-                    anyhow::bail!("the metric sampler stopped");
-                }
-                let basic = *basic_rx.borrow_and_update();
-                state.basic = basic;
-                push(&mut state.cpu_hist, basic.cpu_pct, history);
-                push(&mut state.ram_hist, basic.ram_pct, history);
             }
             event = events.next() => {
                 match event {
                     Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => {
-                        if handle_key(&mut state, key) == Flow::Quit {
+                        if handle_key(&mut state.ui, key) == Flow::Quit {
                             break;
                         }
                     }
@@ -157,40 +202,139 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     Ok(())
 }
 
+fn mood_target(snap: &Snapshot) -> MoodTarget {
+    let net =
+        snap.value(MetricId::NetRx).unwrap_or(0.0) + snap.value(MetricId::NetTx).unwrap_or(0.0);
+    MoodTarget::from_basics(
+        snap.value(MetricId::CpuTotal).unwrap_or(0.0),
+        snap.value(MetricId::RamPct).unwrap_or(0.0),
+        (f64::from(net) / snap.net_scale_bps) as f32,
+        snap.level,
+    )
+}
+
+/// Starts every local source and the state task; returns the snapshot stream.
+fn spawn_state(config: &Config) -> Result<watch::Receiver<Arc<Snapshot>>> {
+    let base = Duration::from_millis(config.sample_interval_ms);
+    let (tx, mut rx) = mpsc::channel::<SourceMsg>(256);
+    let wake_dgpu = config.gpu.wake_dgpu;
+
+    let factories: Vec<(SourceId, Duration, Factory)> = vec![
+        (
+            SourceId::System,
+            base,
+            boxed(move || system::SystemSource::new(base)),
+        ),
+        (
+            SourceId::Processes,
+            base * 2,
+            boxed(move || processes::ProcessSource::new(base * 2)),
+        ),
+        (
+            SourceId::Sensors,
+            base,
+            boxed(move || sensors::SensorSource::new(sensors::HWMON_ROOT, base)),
+        ),
+        (
+            SourceId::Gpu,
+            base,
+            boxed(move || gpu::GpuSource::new(wake_dgpu, base)),
+        ),
+        (
+            SourceId::Zram,
+            base * 2,
+            boxed(move || Ok(zram::ZramSource::new(base * 2))),
+        ),
+    ];
+
+    let mut engine = StateEngine::new(history_len(config));
+    for (id, interval, factory) in factories {
+        engine.register(id, interval);
+        eyemon_sources::spawn(id, factory, tx.clone())
+            .with_context(|| format!("cannot start the {id} source"))?;
+    }
+    drop(tx);
+
+    let (snap_tx, snap_rx) = watch::channel(Arc::new(engine.snapshot(Instant::now())));
+    tokio::spawn(async move {
+        let mut health = tokio::time::interval(HEALTH_EVERY);
+        health.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                msg = rx.recv() => {
+                    let Some(msg) = msg else { break };
+                    engine.on_msg(msg);
+                    // Coalesce a burst of messages into one snapshot.
+                    while let Ok(msg) = rx.try_recv() {
+                        engine.on_msg(msg);
+                    }
+                }
+                _ = health.tick() => {
+                    for event in engine.check_health(Instant::now()) {
+                        tracing::info!(subject = %event.subject, text = %event.text, "source health");
+                    }
+                }
+            }
+            if snap_tx
+                .send(Arc::new(engine.snapshot(Instant::now())))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    Ok(snap_rx)
+}
+
+fn boxed<S, F>(mut make: F) -> Factory
+where
+    S: Source + 'static,
+    F: FnMut() -> Result<S, eyemon_sources::SourceError> + Send + 'static,
+{
+    Box::new(move || make().map(|s| Box::new(s) as Box<dyn Source>))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Flow {
     Continue,
     Quit,
 }
 
-fn handle_key(state: &mut State, key: KeyEvent) -> Flow {
+fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
+    if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        return Flow::Quit;
+    }
+    if ui.editing_filter {
+        match key.code {
+            KeyCode::Esc => {
+                ui.filter.clear();
+                ui.editing_filter = false;
+            }
+            KeyCode::Enter => ui.editing_filter = false,
+            KeyCode::Backspace => {
+                ui.filter.pop();
+            }
+            KeyCode::Char(c) => ui.filter.push(c),
+            _ => {}
+        }
+        return Flow::Continue;
+    }
     match key.code {
         KeyCode::Char('q') => return Flow::Quit,
-        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Flow::Quit,
-        KeyCode::Char('e') => state.eye_mode = state.eye_mode.next(),
+        KeyCode::Char('e') => ui.eye_mode = ui.eye_mode.next(),
+        KeyCode::Char('s') => {
+            ui.sort = match ui.sort {
+                ProcSort::Cpu => ProcSort::Mem,
+                ProcSort::Mem => ProcSort::Cpu,
+            }
+        }
+        KeyCode::Char('/') => ui.editing_filter = true,
+        KeyCode::Esc => ui.filter.clear(),
+        KeyCode::Tab => ui.detail = ui.detail.step(true),
+        KeyCode::BackTab => ui.detail = ui.detail.step(false),
         _ => {}
     }
     Flow::Continue
-}
-
-/// Samples CPU and RAM on its own thread: sysinfo calls block.
-/// The thread ends when the receiver is dropped.
-fn spawn_basic_sampler(interval: Duration) -> Result<watch::Receiver<Basic>> {
-    let mut sampler = BasicSampler::new().context("cannot read system metrics")?;
-    let interval = interval.max(eyemon_sources::basic::MINIMUM_CPU_UPDATE_INTERVAL);
-    let (tx, rx) = watch::channel(Basic::default());
-    std::thread::Builder::new()
-        .name("eyemon-basic".into())
-        .spawn(move || {
-            loop {
-                std::thread::sleep(interval);
-                if tx.send(sampler.sample()).is_err() {
-                    break;
-                }
-            }
-        })
-        .context("cannot start the sampler thread")?;
-    Ok(rx)
 }
 
 /// Prunes old logs once a day while the monitor runs (startup pruning happens in main).
@@ -210,13 +354,6 @@ fn history_len(config: &Config) -> usize {
     (u64::from(config.history_minutes) * per_minute) as usize
 }
 
-fn push(hist: &mut VecDeque<f32>, value: f32, cap: usize) {
-    if hist.len() == cap {
-        hist.pop_front();
-    }
-    hist.push_back(value);
-}
-
 /// Cell height divided by cell width, from the terminal's pixel size if it reports one.
 fn cell_aspect() -> f32 {
     match crossterm::terminal::window_size() {
@@ -229,8 +366,53 @@ fn cell_aspect() -> f32 {
     }
 }
 
+fn hostname() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_else(|_| "local".to_owned())
+}
+
 fn seed() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1, |d| d.as_nanos() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn filter_editing() {
+        let mut ui = Ui::default();
+        handle_key(&mut ui, key(KeyCode::Char('/')));
+        for c in "fire".chars() {
+            handle_key(&mut ui, key(KeyCode::Char(c)));
+        }
+        // While editing, `q` is text, not quit.
+        assert_eq!(handle_key(&mut ui, key(KeyCode::Char('q'))), Flow::Continue);
+        handle_key(&mut ui, key(KeyCode::Backspace));
+        handle_key(&mut ui, key(KeyCode::Enter));
+        assert_eq!(ui.filter, "fire");
+        assert!(!ui.editing_filter);
+        handle_key(&mut ui, key(KeyCode::Esc));
+        assert_eq!(ui.filter, "");
+    }
+
+    #[test]
+    fn keys_outside_editing() {
+        let mut ui = Ui::default();
+        handle_key(&mut ui, key(KeyCode::Char('s')));
+        assert_eq!(ui.sort, ProcSort::Mem);
+        handle_key(&mut ui, key(KeyCode::Tab));
+        assert_eq!(ui.detail, Detail::Cpu);
+        handle_key(&mut ui, key(KeyCode::BackTab));
+        handle_key(&mut ui, key(KeyCode::BackTab));
+        assert_eq!(ui.detail, Detail::Events);
+        assert_eq!(handle_key(&mut ui, key(KeyCode::Char('q'))), Flow::Quit);
+    }
 }
