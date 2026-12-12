@@ -205,6 +205,7 @@ pub fn scrape(
         hostname: extras.hostname,
         cpu_temp: extras.cpu_temp,
         has_rates: extras.has_rates,
+        processes: std::sync::Arc::from([]),
     })
 }
 

@@ -146,6 +146,7 @@ pub fn spawn_demo_targets(
                     hostname: Some("web-1".into()),
                     cpu_temp: None,
                     has_rates: true,
+                    processes: Arc::from([]),
                 };
                 let phase = t % 80.0;
                 let api = match scenario {
