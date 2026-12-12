@@ -231,6 +231,37 @@ impl Capture {
         Self::start_with(recorders())
     }
 
+    /// A built-in beat for `--simulate` and demos: 76 bpm kick, bass, hats
+    /// and a slow pad, analysed like real sound.
+    pub fn demo() -> Capture {
+        let (tx, frames) = watch::channel(AudioFrame::default());
+        let _ = std::thread::Builder::new()
+            .name("eyemon-audio".into())
+            .spawn(move || {
+                let mut beat = DemoBeat::default();
+                let mut analyzer = Analyzer::new();
+                let mut buf = vec![0.0; HOP];
+                let hop = Duration::from_secs_f64(HOP as f64 / f64::from(RATE));
+                let mut next = Instant::now();
+                loop {
+                    beat.fill(&mut buf);
+                    if analyzer.push(&buf) {
+                        let mut f = analyzer.frame().clone();
+                        f.source = "demo beat · 76 bpm".into();
+                        if tx.send(f).is_err() {
+                            return;
+                        }
+                    }
+                    next += hop;
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
+            });
+        Capture {
+            child: Arc::new(Mutex::new(None)),
+            frames,
+        }
+    }
+
     fn start_with(programs: Vec<(&'static str, Command)>) -> Capture {
         let (tx, frames) = watch::channel(AudioFrame::default());
         let mut errors = Vec::new();
@@ -261,6 +292,49 @@ impl Capture {
         Capture {
             child: Arc::new(Mutex::new(None)),
             frames,
+        }
+    }
+}
+
+/// Synthesizes the demo beat (as in `zen.html`).
+#[derive(Debug, Default)]
+pub struct DemoBeat {
+    n: u64,
+    noise: u32,
+}
+
+impl DemoBeat {
+    pub fn fill(&mut self, out: &mut [f32]) {
+        use std::f32::consts::TAU;
+        let rate = RATE as f32;
+        // Eighth notes at 76 bpm.
+        let step = (60.0 / 76.0 / 2.0 * rate) as u64;
+        let roots = [55.0f32, 43.65, 65.41, 49.0];
+        for s in out.iter_mut() {
+            let i = self.n % step;
+            let k = self.n / step;
+            let (pos, bar) = (k % 8, (k / 8) % 4);
+            let t = i as f32 / rate;
+            let root = roots[bar as usize];
+            let mut v = 0.0;
+            if pos == 0 || pos == 4 || (pos == 7 && bar % 2 == 1) {
+                // Kick: a falling sine.
+                let f = 42.0 + 98.0 * (-t * 25.0).exp();
+                v += 0.9 * (TAU * f * t).sin() * (-t * 9.0).exp();
+            }
+            let time = self.n as f32 / rate;
+            v += 0.12 * (TAU * root * time).sin() * (0.6 + 0.4 * (time * 0.4).sin());
+            v += 0.05 * (TAU * root * 4.0 * time).sin() * (0.5 + 0.5 * (time * 0.13).sin());
+            // Hats: noise bursts.
+            self.noise = self
+                .noise
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+            let white = (self.noise >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0;
+            let hat = if pos % 2 == 0 { 0.05 } else { 0.08 };
+            v += hat * white * (-t * 60.0).exp();
+            *s = v;
+            self.n += 1;
         }
     }
 }
@@ -366,6 +440,20 @@ mod tests {
         let mut a = Analyzer::new();
         a.push(&tone(100.0, 0.8, RATE as usize * 4, 0));
         assert!(a.frame().beats <= 1, "{} beats", a.frame().beats);
+    }
+
+    #[test]
+    fn the_demo_beat_has_beats() {
+        let mut beat = DemoBeat::default();
+        let mut a = Analyzer::new();
+        let mut buf = vec![0.0; HOP];
+        // Eight seconds: a kick every 1.58 s, plus one on odd bars.
+        for _ in 0..(8 * RATE as usize / HOP) {
+            beat.fill(&mut buf);
+            a.push(&buf);
+        }
+        let beats = a.frame().beats;
+        assert!((5..=8).contains(&beats), "{beats} beats");
     }
 
     #[test]

@@ -4,6 +4,8 @@ A terminal system monitor with a living ASCII eye. It is meant to stay open on a
 second screen: you notice that something is wrong from the corner of your eye
 before you read a single number.
 
+![Calm, then the CPU overheats and the eye cries, then zen](assets/demo.gif)
+
 ![Calm: everything within thresholds](assets/calm.png)
 
 | Overheating: the eye turns red and looks at the CPU | Full-screen eye (`e`) |
@@ -461,6 +463,9 @@ The workspace has five crates: `eyemon-core` (pure logic: detection, mood,
 colors, state), `eyemon-sources` (reading the system, one thread per source,
 restarted on failure; remote targets; audio), `eyemon-proto` (the agent's gRPC
 protocol), `eyemon-agent` (the agent) and `eyemon` (the terminal UI).
+
+The GIF at the top is made with `tools/record-gif.py` from a `--simulate` run
+(`cargo build --release` first); it needs tmux, ffmpeg and Pillow.
 
 ## License
 
