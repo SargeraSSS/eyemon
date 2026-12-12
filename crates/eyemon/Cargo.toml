@@ -9,6 +9,13 @@ publish.workspace = true
 [dependencies]
 eyemon-core.workspace = true
 eyemon-sources.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+directories.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

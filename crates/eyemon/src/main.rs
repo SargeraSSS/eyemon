@@ -1,3 +1,175 @@
-fn main() {
-    println!("eyemon {}", env!("CARGO_PKG_VERSION"));
+mod paths;
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use eyemon_core::config::{Config, LogLevel, ThemeChoice};
+
+use crate::paths::{Paths, ThemeLocation};
+
+/// A terminal system monitor with a living ASCII eye.
+#[derive(Debug, Parser)]
+#[command(version, about)]
+struct Cli {
+    /// Use this config file instead of ~/.config/eyemon/config.toml.
+    #[arg(short, long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
+
+    /// Preset to start with.
+    #[arg(short, long, value_name = "NAME")]
+    preset: Option<String>,
+
+    /// Color source: auto, ansi, or a path to an Omarchy colors.toml.
+    #[arg(long, value_name = "auto|ansi|PATH")]
+    theme: Option<ThemeChoice>,
+
+    /// Level of the technical log.
+    #[arg(long, value_name = "LEVEL")]
+    log_level: Option<LogLevel>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Show where the config, presets, logs and theme are.
+    Paths,
+    /// Validate the config and exit.
+    CheckConfig,
+}
+
+/// Where the effective config came from.
+#[derive(Debug)]
+enum ConfigOrigin {
+    File(PathBuf),
+    Defaults { missing: PathBuf },
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("eyemon: {err:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    let paths = Paths::discover()?;
+    let config_path = cli
+        .config
+        .clone()
+        .unwrap_or_else(|| paths.config_file.clone());
+    let explicit = cli.config.is_some();
+
+    match &cli.command {
+        Some(Command::Paths) => {
+            // `paths` must work even with a broken config, so it never fails on it.
+            let loaded = load_config(&config_path, explicit);
+            print_paths(&paths, &config_path, &loaded, &cli);
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::CheckConfig) => match load_config(&config_path, explicit) {
+            Ok((config, origin)) => {
+                let config = apply_overrides(config, &cli);
+                match origin {
+                    ConfigOrigin::File(p) => println!("config OK: {}", p.display()),
+                    ConfigOrigin::Defaults { missing } => {
+                        println!("no config at {}, using defaults", missing.display())
+                    }
+                }
+                println!("\n# effective config\n{}", toml_of(&config));
+                Ok(ExitCode::SUCCESS)
+            }
+            Err(err) => {
+                eprintln!("config error: {err:#}");
+                Ok(ExitCode::FAILURE)
+            }
+        },
+        None => {
+            let (config, _) = load_config(&config_path, explicit)?;
+            let config = apply_overrides(config, &cli);
+            println!(
+                "eyemon {}: preset `{}`. The live view arrives in M1; \
+                 try `eyemon paths` or `eyemon check-config`.",
+                env!("CARGO_PKG_VERSION"),
+                config.preset
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// Reads and validates the config. A missing default file means defaults;
+/// a missing file given with `--config` is an error.
+fn load_config(path: &Path, explicit: bool) -> Result<(Config, ConfigOrigin)> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == ErrorKind::NotFound && !explicit => {
+            return Ok((
+                Config::default(),
+                ConfigOrigin::Defaults {
+                    missing: path.to_owned(),
+                },
+            ));
+        }
+        Err(err) => return Err(err).with_context(|| format!("cannot read {}", path.display())),
+    };
+    let config = Config::from_toml_str(&text).with_context(|| format!("in {}", path.display()))?;
+    Ok((config, ConfigOrigin::File(path.to_owned())))
+}
+
+/// Command line flags win over the config file.
+fn apply_overrides(mut config: Config, cli: &Cli) -> Config {
+    if let Some(preset) = &cli.preset {
+        config.preset = preset.clone();
+    }
+    if let Some(theme) = &cli.theme {
+        config.theme = theme.clone();
+    }
+    if let Some(level) = cli.log_level {
+        config.log.level = level;
+    }
+    config
+}
+
+fn print_paths(
+    paths: &Paths,
+    config_path: &Path,
+    loaded: &Result<(Config, ConfigOrigin)>,
+    cli: &Cli,
+) {
+    let config_note = match loaded {
+        Ok((_, ConfigOrigin::File(_))) => "ok".to_owned(),
+        Ok((_, ConfigOrigin::Defaults { .. })) => "not found, using defaults".to_owned(),
+        Err(_) => "invalid, run `eyemon check-config`".to_owned(),
+    };
+    let theme_choice = cli.theme.clone().unwrap_or_else(|| match loaded {
+        Ok((config, _)) => config.theme.clone(),
+        Err(_) => ThemeChoice::Auto,
+    });
+    let theme = match paths.resolve_theme(&theme_choice) {
+        ThemeLocation::Omarchy { colors, name } => format!(
+            "{} (Omarchy: {})",
+            colors.display(),
+            name.as_deref().unwrap_or("unknown")
+        ),
+        ThemeLocation::File(path) if path.is_file() => format!("{} (file)", path.display()),
+        ThemeLocation::File(path) => format!("{} (file, missing)", path.display()),
+        ThemeLocation::Ansi { reason } => format!("terminal ANSI colors ({reason})"),
+    };
+
+    println!("config   {} ({config_note})", config_path.display());
+    println!("presets  {}", paths.presets_dir.display());
+    println!("logs     {}", paths.state_dir.display());
+    println!("theme    {theme}");
+}
+
+fn toml_of(config: &Config) -> String {
+    toml::to_string(config).unwrap_or_else(|err| format!("# cannot serialize: {err}"))
 }

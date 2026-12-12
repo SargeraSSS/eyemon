@@ -11,6 +11,13 @@ publish = false
 [workspace.dependencies]
 eyemon-core = { path = "crates/eyemon-core" }
 eyemon-sources = { path = "crates/eyemon-sources" }
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+directories = "6"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = "1.2"
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
