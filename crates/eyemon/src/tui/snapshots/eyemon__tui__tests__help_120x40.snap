@@ -1,5 +1,6 @@
 ---
 source: crates/eyemon/src/tui/mod.rs
+assertion_line: 626
 expression: "screen(120, 40, &mut state)"
 ---
  eyemon testbox · preset balanced · theme solitude                                                     ● CALM  12:00:00
@@ -19,21 +20,21 @@ expression: "screen(120, 40, &mut state)"
 │1%  vram 3.0 GiB / 6.0 GiB│   tab      next panel (narrow terminals)                       │     ....::-::..          │
 │                 ▁▁▁▁     │   n        mute / unmute desktop notifications                 │.....                     │
 │           ▁▂▄▅▇██████▇▆▄▃│   1-9      switch preset                                       │M · iris net              │
-│▁▁▁▁▁▁▁▃▄▅▇███████████████│   ?        this help (any key closes)                          │──────────────────────────╯
-╰──────────────────────────│                                                                │─────────────── 1 machine ╮
-╭ memory and disks ────────│ presets                                                        │ all within thresholds    │
-│RAM   ████████████████████│   1        balanced  ← active                                  │──────────────────────────╯
-│swap  ██··················│   2        sensitive                                           │────────────────── by CPU ╮
-│zram  ····················│   3        calm                                                │PU%   MEM%  COMMAND       │
-│/     ████████············│   4        gaming                                              │2.0   34.4  /usr/bin/game │
-│/data ████████████████████│                                                                │6.8    1.9  /usr/bin/Hyprl│
-│read 18.0 MB/s · write 2.0│ files                                                          │4.1   13.1  /usr/bin/firef│
-╰──────────────────────────│   config   ~/.config/eyemon/config.toml                        │                          │
-╭ network ─────────────────│                                                                │                          │
-│↓ 564 KB/s · ↑ 6.0 MB/s · │ the eye: pupil = cpu · red vessels = ram · iris spin = network │                          │
-│            ▁▂▃▄▅▆▆▆▆▅▅▄▂▁│ color = worst level · it looks at the panel that is in trouble │                          │
-│▁▁▁▁▁▁▁▂▃▄▆▇██████████████╰────────────────────────────────────────────────────────────────╯                          │
-│                                                                    ││                                                │
+│▁▁▁▁▁▁▁▃▄▅▇███████████████│   h        history: ←→ move, +/- zoom, tab machine, esc close  │──────────────────────────╯
+╰──────────────────────────│   ?        this help (any key closes)                          │─────────────── 1 machine ╮
+╭ memory and disks ────────│                                                                │ all within thresholds    │
+│RAM   ████████████████████│ presets                                                        │──────────────────────────╯
+│swap  ██··················│   1        balanced  ← active                                  │────────────────── by CPU ╮
+│zram  ····················│   2        sensitive                                           │PU%   MEM%  COMMAND       │
+│/     ████████············│   3        calm                                                │2.0   34.4  /usr/bin/game │
+│/data ████████████████████│   4        gaming                                              │6.8    1.9  /usr/bin/Hyprl│
+│read 18.0 MB/s · write 2.0│                                                                │4.1   13.1  /usr/bin/firef│
+╰──────────────────────────│ files                                                          │                          │
+╭ network ─────────────────│   config   ~/.config/eyemon/config.toml                        │                          │
+│↓ 564 KB/s · ↑ 6.0 MB/s · │                                                                │                          │
+│            ▁▂▃▄▅▆▆▆▆▅▅▄▂▁│ the eye: pupil = cpu · red vessels = ram · iris spin = network │                          │
+│▁▁▁▁▁▁▁▂▃▄▆▇██████████████│ color = worst level · it looks at the panel that is in trouble │                          │
+│                          ╰────────────────────────────────────────────────────────────────╯                          │
 │▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂││                                                │
 ╰────────────────────────────────────────────────────────────────────╯│                                                │
 ╭ events ────────────────────────────────────────────────────────────╮│                                                │
@@ -41,4 +42,4 @@ expression: "screen(120, 40, &mut state)"
 │                                                                    ││                                                │
 │                                                                    ││                                                │
 ╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
- q quit   e eye   s sort   / filter   ? help   1-9 preset   n mute
+ q quit   e eye   s sort   / filter   ? help   1-9 preset   n mute   h history

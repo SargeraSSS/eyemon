@@ -112,6 +112,114 @@ pub struct Ui {
     pub editing_filter: bool,
     pub detail: Detail,
     pub help: bool,
+    /// The history screen (`h`), when open.
+    pub history: Option<HistoryView>,
+}
+
+/// Window sizes of the history screen, in seconds (`+`/`-`).
+pub const HISTORY_SPANS: [i64; 5] = [3600, 6 * 3600, 24 * 3600, 3 * 86_400, 7 * 86_400];
+
+/// What the history screen shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryView {
+    /// End of the window, unix seconds; `None` follows now.
+    pub end: Option<i64>,
+    /// Index into [`HISTORY_SPANS`].
+    pub span: usize,
+    /// Which machine: 0 is this one, then remote targets in name order.
+    pub target: usize,
+    /// Loaded on the next frame when `None`.
+    pub data: Option<Arc<HistoryData>>,
+    /// When `data` was loaded (unix seconds), 0 to reload: a window that
+    /// follows now is reloaded every minute.
+    pub loaded_at: i64,
+}
+
+impl HistoryView {
+    pub fn span_s(&self) -> i64 {
+        HISTORY_SPANS[self.span]
+    }
+
+    /// `[from, to)` in unix seconds.
+    pub fn window(&self, now: i64) -> (i64, i64) {
+        let to = self.end.unwrap_or(now);
+        (to - self.span_s(), to)
+    }
+
+    /// Seconds per stored bucket: about 240 buckets per window.
+    pub fn step(&self) -> i64 {
+        ((self.span_s() / 240 + 59) / 60).max(1) * 60
+    }
+
+    /// Reads the window from the database when it is not loaded or stale.
+    /// Returns whether anything changed.
+    pub fn refresh(&mut self, file: Option<&std::path::Path>, now: i64) -> bool {
+        let stale = self.loaded_at == 0 || (self.end.is_none() && now - self.loaded_at >= 60);
+        if self.data.is_some() && !stale {
+            return false;
+        }
+        let (from, to) = self.window(now);
+        let data = match file {
+            None => HistoryData {
+                error: Some("history is off (history.enabled = false, or a simulation)".into()),
+                ..HistoryData::default()
+            },
+            Some(f) if !f.exists() => HistoryData {
+                error: Some("nothing recorded yet".into()),
+                ..HistoryData::default()
+            },
+            Some(f) => crate::history::Store::open(f)
+                .and_then(|s| Ok((s.points_every(from, to, self.step())?, s.events(from, to)?)))
+                .map_or_else(
+                    |e| HistoryData {
+                        error: Some(format!("{e:#}")),
+                        ..HistoryData::default()
+                    },
+                    |(points, events)| {
+                        let mut targets: Vec<String> =
+                            points.iter().map(|p| p.target.clone()).collect();
+                        targets.push(crate::history::LOCAL.to_owned());
+                        targets.sort();
+                        targets.dedup();
+                        HistoryData {
+                            points,
+                            events,
+                            targets,
+                            error: None,
+                        }
+                    },
+                ),
+        };
+        // Keep the chosen machine even when this window has nothing from it.
+        let chosen = self
+            .data
+            .as_ref()
+            .and_then(|d| d.targets.get(self.target).cloned());
+        let mut data = data;
+        if let Some(name) = chosen
+            && data.error.is_none()
+        {
+            if !data.targets.contains(&name) {
+                data.targets.push(name.clone());
+                data.targets.sort();
+            }
+            self.target = data.targets.iter().position(|t| *t == name).unwrap_or(0);
+        }
+        self.target %= data.targets.len().max(1);
+        self.data = Some(Arc::new(data));
+        self.loaded_at = now;
+        true
+    }
+}
+
+/// The rows of one window.
+#[derive(Debug, Default, PartialEq)]
+pub struct HistoryData {
+    pub points: Vec<crate::history::Point>,
+    pub events: Vec<crate::history::StoredEvent>,
+    /// Machines with data in the window; `""` is this one.
+    pub targets: Vec<String>,
+    pub error: Option<String>,
 }
 
 /// Everything the UI draws from.
@@ -128,6 +236,8 @@ pub struct State {
     pub generation: u64,
     /// Where files live, for the help screen.
     pub files: Vec<(&'static str, String)>,
+    /// The history database, if history is on.
+    pub history_file: Option<std::path::PathBuf>,
     pub theme: Theme,
     pub shader: Box<dyn EyeShader>,
     pub mood: Mood,
@@ -202,16 +312,18 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     )?;
     spawn_daily_prune(paths.clone(), config.clone());
     // A simulation must not end up in the history either.
-    let history_error = if config.history.enabled && opts.simulate.is_none() {
-        crate::history::spawn(
+    let (recorder, history_error) = if config.history.enabled && opts.simulate.is_none() {
+        match crate::history::spawn(
             &paths.state_dir.join(crate::history::FILE),
             config.history.days,
             snapshots.clone(),
             history_events,
-        )
-        .err()
+        ) {
+            Ok(r) => (Some(r), None),
+            Err(e) => (None, Some(e)),
+        }
     } else {
-        None
+        (None, None)
     };
     let (reload_tx, mut reloads) = mpsc::channel(4);
     crate::reload::spawn(paths.clone(), config.theme.clone(), reload_tx);
@@ -248,6 +360,8 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
             ("presets", home_relative(&paths.presets_dir)),
             ("logs", home_relative(&paths.state_dir)),
         ],
+        history_file: (config.history.enabled && opts.simulate.is_none())
+            .then(|| paths.state_dir.join(crate::history::FILE)),
         theme,
         shader,
         mood: Mood::new(seed()),
@@ -287,6 +401,11 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                     eco_flag.store(state.eco, Ordering::Relaxed);
                     state.generation += 1;
                     tracing::info!(fps = pace.fps(), "frame rate changed");
+                }
+                if let Some(view) = &mut state.ui.history
+                    && view.refresh(state.history_file.as_deref(), crate::history::unix_now())
+                {
+                    state.generation += 1;
                 }
                 let target = MoodTarget::from_snapshot(&state.snap, &state.mapping, now);
                 state.mood.step(&target, dt, state.t, motion);
@@ -359,6 +478,9 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                 }
             }
         }
+    }
+    if let Some(r) = recorder {
+        r.finish();
     }
     tracing::info!("eyemon stopped");
     Ok(())
@@ -615,6 +737,34 @@ fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
             Flow::Continue
         };
     }
+    if let Some(view) = &mut ui.history {
+        let now = crate::history::unix_now();
+        let step = view.span_s() / 2;
+        match key.code {
+            KeyCode::Char('q') => return Flow::Quit,
+            KeyCode::Esc | KeyCode::Char('h') => {
+                ui.history = None;
+                return Flow::Continue;
+            }
+            KeyCode::Left => view.end = Some(view.end.unwrap_or(now) - step),
+            KeyCode::Right => {
+                let end = view.end.unwrap_or(now) + step;
+                view.end = (end < now).then_some(end);
+            }
+            KeyCode::End => view.end = None,
+            KeyCode::Char('+') | KeyCode::Char('=') => view.span = view.span.saturating_sub(1),
+            KeyCode::Char('-') => view.span = (view.span + 1).min(HISTORY_SPANS.len() - 1),
+            KeyCode::Tab => view.target += 1,
+            KeyCode::BackTab => {
+                let n = view.data.as_ref().map_or(1, |d| d.targets.len().max(1));
+                view.target = (view.target + n - 1) % n;
+            }
+            _ => return Flow::Continue,
+        }
+        // Reloaded on the next frame; the old data still names the chosen machine.
+        view.loaded_at = 0;
+        return Flow::Continue;
+    }
     if ui.editing_filter {
         match key.code {
             KeyCode::Esc => {
@@ -642,6 +792,15 @@ fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
         KeyCode::Char('/') => ui.editing_filter = true,
         KeyCode::Char('n') => return Flow::ToggleNotify,
         KeyCode::Char('?') | KeyCode::F(1) => ui.help = true,
+        KeyCode::Char('h') => {
+            ui.history = Some(HistoryView {
+                end: None,
+                span: 2,
+                target: 0,
+                data: None,
+                loaded_at: 0,
+            })
+        }
         KeyCode::Char(c @ '1'..='9') => return Flow::Preset(c as u8 - b'0'),
         KeyCode::Esc => ui.filter.clear(),
         KeyCode::Tab => ui.detail = ui.detail.step(true),
@@ -717,6 +876,51 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn history_keys() {
+        let mut ui = Ui::default();
+        handle_key(&mut ui, key(KeyCode::Char('h')));
+        let v = ui.history.as_ref().unwrap();
+        assert_eq!((v.end, v.span_s()), (None, 24 * 3600));
+        // Back half a window, then forward again returns to "now".
+        handle_key(&mut ui, key(KeyCode::Left));
+        assert!(ui.history.as_ref().unwrap().end.is_some());
+        handle_key(&mut ui, key(KeyCode::Right));
+        assert_eq!(ui.history.as_ref().unwrap().end, None);
+        handle_key(&mut ui, key(KeyCode::Char('-')));
+        assert_eq!(ui.history.as_ref().unwrap().span_s(), 3 * 86_400);
+        for _ in 0..9 {
+            handle_key(&mut ui, key(KeyCode::Char('+')));
+        }
+        assert_eq!(ui.history.as_ref().unwrap().span_s(), 3600);
+        // `e` does nothing here; `q` still quits; esc closes.
+        handle_key(&mut ui, key(KeyCode::Char('e')));
+        assert_eq!(ui.eye_mode, EyeMode::default());
+        assert_eq!(handle_key(&mut ui, key(KeyCode::Char('q'))), Flow::Quit);
+        handle_key(&mut ui, key(KeyCode::Esc));
+        assert!(ui.history.is_none());
+    }
+
+    #[test]
+    fn history_buckets() {
+        let mut v = HistoryView {
+            end: None,
+            span: 0,
+            target: 0,
+            data: None,
+            loaded_at: 0,
+        };
+        assert_eq!(v.step(), 60);
+        v.span = 2;
+        assert_eq!(v.step(), 360);
+        v.span = 4;
+        assert_eq!(v.step(), 2520);
+        // Without a database it explains why, instead of failing.
+        assert!(v.refresh(None, 1000));
+        assert!(v.data.as_ref().unwrap().error.is_some());
+        assert!(!v.refresh(None, 1010));
     }
 
     #[test]

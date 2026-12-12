@@ -35,6 +35,10 @@ processes are made up.
   (through an SSH tunnel that eyemon opens itself), and HTTP health checks. Each
   one gets a row with its level; a server that stops answering is `down`, and
   the eye closes.
+- **History.** Every metric, of this machine and of every remote one, is kept
+  per minute (mean and max) in SQLite for 30 days, with every event. `h` opens
+  it in the monitor; `eyemon history --at "yesterday 03:00"` answers what
+  happened at night.
 - **Cheap to run.** About 3 % of one core at 30 fps on a 200×55 terminal, and it
   slows the eye down to 8 fps while the machine is busy.
 
@@ -85,6 +89,7 @@ has no processes, eyemon stops polling for 20 s so it can fall asleep. Set
 | `Tab`, `Shift-Tab` | next panel, targets included (terminals narrower than 120 columns) |
 | `1`–`9` | switch preset |
 | `n` | mute or unmute desktop notifications |
+| `h` | history: `←` `→` move, `+` `-` zoom (1 h to 7 days), `End` back to now, `Tab` next machine, `Esc` close |
 | `?` | help: keys, presets and where the files are |
 
 ## Configuration
@@ -107,7 +112,25 @@ level = "info"             # technical log: error, warn, info, debug, trace
 
 [gpu]
 wake_dgpu = false          # poll a sleeping discrete GPU anyway
+
+[history]
+enabled = true             # per-minute history in SQLite
+days = 30                  # older data is deleted (about 1 MB a day per machine)
 ```
+
+### History
+
+```sh
+eyemon history                              # the last hour
+eyemon history --at 03:00 --span 2h         # 02:00–04:00 (today, or yesterday if 03:00 is still ahead)
+eyemon history --at "yesterday 03:00"
+eyemon history --at "2026-12-11 14:30" --span 30m
+eyemon history --at -6h
+```
+
+For every machine it prints min, mean and max of each metric with a small chart,
+then the events of that window. Only time while eyemon was running is recorded:
+gaps stay blank. `--simulate` never writes to the history.
 
 ### Remote machines and health checks
 
@@ -214,6 +237,7 @@ truecolor themes only), `--log-level`.
 | your presets | `~/.config/eyemon/presets/*.toml` |
 | event journal | `~/.local/state/eyemon/events-YYYY-MM-DD.log` (local date) |
 | technical log | `~/.local/state/eyemon/eyemon.YYYY-MM-DD.log` (UTC date) |
+| history | `~/.local/state/eyemon/history.sqlite` (pruned by `history.days`) |
 
 Both logs are pruned at startup and once a day by `log.retention_days` and
 `log.max_total_mb`. The newest file of each kind is never deleted.
