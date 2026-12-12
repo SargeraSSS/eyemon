@@ -35,6 +35,8 @@ thiserror = "2"
 toml = "1.2"
 tempfile = "3"
 tracing = "0.1"
+# One crypto provider for every TLS user (tonic, ureq): aws-lc, the rustls default.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging", "prefer-post-quantum"] }
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 

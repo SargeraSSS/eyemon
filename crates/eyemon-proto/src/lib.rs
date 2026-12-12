@@ -21,6 +21,12 @@ pub const DEFAULT_PORT: u16 = 7300;
 /// The metadata key that carries the token.
 pub const AUTH_HEADER: &str = "authorization";
 
+/// Makes aws-lc the process-wide TLS crypto provider. Call before any TLS;
+/// calling it again does nothing.
+pub fn install_crypto() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// Builds a report from what the agent measured.
 pub fn report(
     system: &SystemReading,
@@ -159,5 +165,86 @@ mod tests {
         assert_eq!(r.hostname.as_deref(), Some("vps-1"));
         assert_eq!(&*r.processes, &procs);
         assert!(r.has_rates);
+    }
+}
+
+/// Connecting to an agent.
+pub mod client {
+    use std::time::Duration;
+
+    use tonic::metadata::{Ascii, MetadataValue};
+    use tonic::service::Interceptor;
+    use tonic::service::interceptor::InterceptedService;
+    use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
+    use tonic::{Request, Status};
+
+    use super::pb::agent_client::AgentClient;
+    use super::{AUTH_HEADER, TLS_NAME};
+
+    /// Adds the token to every request.
+    #[derive(Clone)]
+    pub struct Auth(MetadataValue<Ascii>);
+
+    impl Interceptor for Auth {
+        fn call(&mut self, mut req: Request<()>) -> Result<Request<()>, Status> {
+            req.metadata_mut().insert(AUTH_HEADER, self.0.clone());
+            Ok(req)
+        }
+    }
+
+    pub type Client = AgentClient<InterceptedService<Channel, Auth>>;
+
+    /// Connects to `url` (`https://host:7300`). `ca_pem` is the agent's own
+    /// certificate; plain `http://` is only for agents behind a tunnel.
+    pub async fn connect(url: &str, ca_pem: Option<&str>, token: &str) -> Result<Client, String> {
+        super::install_crypto();
+        let auth = format!("Bearer {token}")
+            .parse::<MetadataValue<Ascii>>()
+            .map_err(|_| "the token has characters that cannot be sent".to_owned())?;
+        let mut endpoint = Endpoint::from_shared(url.to_owned())
+            .map_err(|e| format!("bad url `{url}`: {e}"))?
+            .connect_timeout(Duration::from_secs(10))
+            .tcp_keepalive(Some(Duration::from_secs(30)))
+            .http2_keep_alive_interval(Duration::from_secs(20))
+            .keep_alive_timeout(Duration::from_secs(10));
+        if url.starts_with("https://") {
+            let ca = ca_pem.ok_or("https needs the agent's certificate (`ca`)")?;
+            let tls = ClientTlsConfig::new()
+                .ca_certificate(Certificate::from_pem(ca))
+                .domain_name(TLS_NAME);
+            endpoint = endpoint.tls_config(tls).map_err(|e| describe(&e))?;
+        }
+        let channel = endpoint.connect().await.map_err(|e| describe(&e))?;
+        Ok(AgentClient::with_interceptor(channel, Auth(auth)))
+    }
+
+    /// The innermost cause of an error: tonic's own message is only
+    /// "transport error".
+    pub fn describe(e: &(dyn std::error::Error + 'static)) -> String {
+        let mut cur: &dyn std::error::Error = e;
+        while let Some(next) = cur.source() {
+            cur = next;
+        }
+        let text = cur.to_string();
+        if text.contains("Connection refused") {
+            "connection refused".to_owned()
+        } else if text.contains("UnknownIssuer") || text.contains("certificate") {
+            format!("TLS: {text} (is `ca` the agent's cert.pem?)")
+        } else {
+            text
+        }
+    }
+
+    /// A short reason for a failed call.
+    pub fn status_reason(s: &Status) -> String {
+        match s.code() {
+            tonic::Code::Unauthenticated => "the agent rejected the token".to_owned(),
+            tonic::Code::ResourceExhausted => "the agent has too many clients".to_owned(),
+            tonic::Code::Unavailable => match std::error::Error::source(s) {
+                Some(e) => describe(e),
+                None => format!("unavailable: {}", s.message()),
+            },
+            _ => format!("{:?}: {}", s.code(), s.message()),
+        }
     }
 }
