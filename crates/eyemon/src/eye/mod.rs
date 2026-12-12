@@ -40,7 +40,7 @@ use ratatui::layout::Rect;
 use crate::tui::to_tui;
 
 /// Density ramp from empty to full, as in the prototype.
-const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
+pub const RAMP: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
 
 /// The role of a color; the theme turns it into an actual color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +151,7 @@ impl EyePalette {
 
 /// Where the eye sits inside an area, in column units.
 #[derive(Debug, Clone, Copy)]
-struct Placement {
+pub struct Placement {
     cx: f32,
     cy: f32,
     /// Eye radius in column widths.
@@ -160,7 +160,7 @@ struct Placement {
 }
 
 impl Placement {
-    fn new(area: Rect, aspect: f32) -> Self {
+    pub fn new(area: Rect, aspect: f32) -> Self {
         let (w, h) = (f32::from(area.width), f32::from(area.height));
         Placement {
             cx: w / 2.0,
@@ -173,11 +173,16 @@ impl Placement {
     }
 
     /// Eye coordinates of a point given in (column, row) cell units.
-    fn eye_at(self, col: f32, row: f32) -> (f32, f32) {
+    pub fn eye_at(self, col: f32, row: f32) -> (f32, f32) {
         (
             (col - self.cx) / self.ew,
             (row * self.aspect - self.cy) / self.ew,
         )
+    }
+
+    /// Eye radius in column widths.
+    pub fn radius(self) -> f32 {
+        self.ew
     }
 
     /// Cell of a point given in eye units.

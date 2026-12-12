@@ -37,6 +37,7 @@ pub struct Config {
     pub log: LogConfig,
     pub gpu: GpuConfig,
     pub history: HistoryConfig,
+    pub zen: ZenConfig,
     /// Remote machines with `node_exporter` (`[[host]]`).
     #[serde(rename = "host", skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<HostConfig>,
@@ -89,6 +90,20 @@ impl Default for HistoryConfig {
             enabled: true,
             days: 30,
         }
+    }
+}
+
+/// Zen mode (`z`): a sleepy eye that follows the music.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ZenConfig {
+    /// Listen to what the system plays (PipeWire monitor) while zen is open.
+    pub audio: bool,
+}
+
+impl Default for ZenConfig {
+    fn default() -> Self {
+        Self { audio: true }
     }
 }
 
@@ -154,6 +169,7 @@ impl Default for Config {
             log: LogConfig::default(),
             gpu: GpuConfig::default(),
             history: HistoryConfig::default(),
+            zen: ZenConfig::default(),
             hosts: Vec::new(),
             checks: Vec::new(),
             agents: Vec::new(),

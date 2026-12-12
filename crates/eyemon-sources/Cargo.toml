@@ -15,6 +15,7 @@ tokio = { workspace = true }
 tracing.workspace = true
 ureq = "3.6"
 rustls.workspace = true
+rustfft = "6.4"
 
 [lints]
 workspace = true
