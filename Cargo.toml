@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/eyemon-core", "crates/eyemon-sources", "crates/eyemon"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+eyemon-core = { path = "crates/eyemon-core" }
+eyemon-sources = { path = "crates/eyemon-sources" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

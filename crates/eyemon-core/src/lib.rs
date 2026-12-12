@@ -1,0 +1,3 @@
+//! Pure logic of eyemon: data models, spike detection, mood mapping,
+//! presets and theme handling. No IO and no terminal access live here,
+//! so everything in this crate is easy to unit test.
