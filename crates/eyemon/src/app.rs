@@ -12,9 +12,10 @@ use eyemon_core::mood::{Mood, MoodTarget, Motion};
 use eyemon_core::preset::{Preset, ResolvedMapping};
 use eyemon_core::reading::{SourceId, SourceMsg};
 use eyemon_core::state::{Snapshot, StateEngine};
+use eyemon_core::target::Target;
 use eyemon_core::theme::Theme;
-use eyemon_sources::sim::{Scenario, SimSource};
-use eyemon_sources::{Factory, Source, gpu, processes, sensors, system, zram};
+use eyemon_sources::sim::{self, Scenario, SimSource};
+use eyemon_sources::{Factory, Source, gpu, processes, remote, sensors, system, zram};
 use futures_util::StreamExt;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::MissedTickBehavior;
@@ -443,6 +444,38 @@ fn spawn_state(
         engine.register(id, interval);
         eyemon_sources::spawn(id, factory, tx.clone())
             .with_context(|| format!("cannot start the {id} source"))?;
+    }
+    {
+        let p = preset.borrow().clone();
+        if let Some(scenario) = simulate {
+            // A demo never connects anywhere: its targets are made up too.
+            let mut first = None;
+            for (name, is_host) in sim::DEMO_TARGETS {
+                let target = if is_host {
+                    Target::host(name, sim::DEMO_TARGET_INTERVAL, &p)
+                } else {
+                    Target::check(name, sim::DEMO_TARGET_INTERVAL, sim::DEMO_SLOW_MS, &p)
+                };
+                first.get_or_insert(engine.add_target(target));
+            }
+            if let Some(first) = first {
+                sim::spawn_demo_targets(scenario, first, tx.clone())
+                    .context("cannot start the demo targets")?;
+            }
+        } else {
+            for h in &config.hosts {
+                let interval = Duration::from_secs(h.interval_s);
+                let i = engine.add_target(Target::host(&h.name, interval, &p));
+                remote::spawn_host(i, h.clone(), tx.clone())
+                    .with_context(|| format!("cannot start host {}", h.name))?;
+            }
+            for c in &config.checks {
+                let interval = Duration::from_secs(c.interval_s);
+                let i = engine.add_target(Target::check(&c.name, interval, c.slow_ms, &p));
+                remote::spawn_check(i, c.clone(), tx.clone())
+                    .with_context(|| format!("cannot start check {}", c.name))?;
+            }
+        }
     }
     drop(tx);
 

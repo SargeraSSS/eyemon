@@ -9,6 +9,7 @@
 pub mod gpu;
 pub mod processes;
 pub mod prom;
+pub mod remote;
 pub mod sensors;
 pub mod sim;
 pub mod system;

@@ -1,45 +1,59 @@
-//! Desktop notifications for rising levels, with a cooldown per metric.
-//! Only absolute thresholds notify; anomalies never do (PLAN.md, D11).
+//! Desktop notifications for rising levels, with a cooldown per subject
+//! (a metric here, a metric of a remote host, or a remote target).
+//! Only absolute thresholds and unreachable targets notify; anomalies never do
+//! (PLAN.md, D11).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use eyemon_core::model::{Event, EventKind, Level, MetricId};
+use eyemon_core::model::{Event, EventKind, Level};
 use eyemon_core::preset::Notify;
 use tokio::sync::{broadcast, watch};
 
 /// Decides which events become notifications.
 #[derive(Debug, Default)]
 pub struct Gate {
-    last: HashMap<MetricId, (Instant, Level)>,
+    last: HashMap<String, (Instant, Level)>,
+}
+
+/// What a notification says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    /// The machine or target, e.g. `vps`; `None` for this machine.
+    pub target: Option<String>,
+    /// What got worse: a metric label, or empty for a whole target.
+    pub what: String,
+    pub level: Level,
 }
 
 impl Gate {
     /// A level change is notified when it reaches `min_level`, and not again for
-    /// the same metric within the cooldown, unless it got worse.
-    pub fn admit(
-        &mut self,
-        event: &Event,
-        cfg: &Notify,
-        now: Instant,
-    ) -> Option<(MetricId, Level)> {
-        let EventKind::Level { metric, from, to } = event.kind else {
-            return None;
+    /// the same subject within the cooldown, unless it got worse. A target
+    /// that goes down always reaches `min_level`.
+    pub fn admit(&mut self, event: &Event, cfg: &Notify, now: Instant) -> Option<Note> {
+        let (what, from, to) = match event.kind {
+            EventKind::Level { metric, from, to } => (metric.label().to_owned(), from, to),
+            EventKind::Target { from, to } => (String::new(), from, to),
+            _ => return None,
         };
-        if !cfg.enabled || to <= from || to < cfg.min_level.level() || to == Level::Down {
+        if !cfg.enabled || to <= from || to < cfg.min_level.level() {
             return None;
         }
         let cooldown = Duration::from_secs(cfg.cooldown_s);
-        if let Some((at, level)) = self.last.get(&metric)
+        if let Some((at, level)) = self.last.get(&event.subject)
             && now.saturating_duration_since(*at) < cooldown
             && to <= *level
         {
             return None;
         }
-        self.last.insert(metric, (now, to));
-        Some((metric, to))
+        self.last.insert(event.subject.clone(), (now, to));
+        Some(Note {
+            target: event.target.as_deref().map(str::to_owned),
+            what,
+            level: to,
+        })
     }
 }
 
@@ -65,15 +79,26 @@ pub fn spawn(
                     continue;
                 }
                 let cfg = config.borrow().clone();
-                if let Some((metric, level)) = gate.admit(&event, &cfg, Instant::now()) {
-                    send(&host, metric, level, &event.text);
+                if let Some(note) = gate.admit(&event, &cfg, Instant::now()) {
+                    send(&host, &note, &event.text);
                 }
             }
         })?;
     Ok(())
 }
 
-fn send(host: &str, metric: MetricId, level: Level, text: &str) {
+/// `iglial: CPU temp critical`, `vps: disk alert`, `api down`.
+pub fn summary(host: &str, note: &Note) -> String {
+    let who = note.target.as_deref().unwrap_or(host);
+    if note.what.is_empty() {
+        format!("{who} {}", note.level)
+    } else {
+        format!("{who}: {} {}", note.what, note.level)
+    }
+}
+
+fn send(host: &str, note: &Note, text: &str) {
+    let level = note.level;
     let urgency = if level >= Level::Critical {
         notify_rust::Urgency::Critical
     } else {
@@ -81,13 +106,13 @@ fn send(host: &str, metric: MetricId, level: Level, text: &str) {
     };
     let result = notify_rust::Notification::new()
         .appname("eyemon")
-        .summary(&format!("{host}: {} {level}", metric.label()))
+        .summary(&summary(host, note))
         .body(text)
         .icon("utilities-system-monitor")
         .urgency(urgency)
         .show();
     match result {
-        Ok(_) => tracing::info!(metric = metric.key(), %level, "notification sent"),
+        Ok(_) => tracing::info!(summary = %summary(host, note), "notification sent"),
         Err(err) => tracing::warn!(%err, "cannot send a desktop notification"),
     }
 }
@@ -95,7 +120,7 @@ fn send(host: &str, metric: MetricId, level: Level, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eyemon_core::model::Severity;
+    use eyemon_core::model::{MetricId, Severity};
     use eyemon_core::preset::NotifyLevel;
     use std::time::SystemTime;
 
@@ -208,6 +233,41 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn remote_subjects_have_their_own_cooldown_and_down_notifies() {
+        let mut g = Gate::default();
+        let t = Instant::now();
+        let local = level(MetricId::DiskFullest, Level::Alert, Level::Critical);
+        assert!(g.admit(&local, &cfg(), t).is_some());
+        let remote = Event {
+            subject: "vps/disk_used_pct".into(),
+            target: Some("vps".into()),
+            ..local.clone()
+        };
+        let note = g.admit(&remote, &cfg(), t).unwrap();
+        assert_eq!(summary("iglial", &note), "vps: disk critical");
+
+        let down = Event {
+            subject: "api".into(),
+            target: Some("api".into()),
+            kind: EventKind::Target {
+                from: Level::Calm,
+                to: Level::Down,
+            },
+            ..local
+        };
+        let note = g.admit(&down, &cfg(), t).unwrap();
+        assert_eq!(summary("iglial", &note), "api down");
+        let back = Event {
+            kind: EventKind::Target {
+                from: Level::Down,
+                to: Level::Calm,
+            },
+            ..down
+        };
+        assert!(g.admit(&back, &cfg(), t).is_none());
     }
 
     #[test]
