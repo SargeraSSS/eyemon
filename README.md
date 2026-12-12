@@ -28,11 +28,14 @@ processes are made up.
 - **Colors follow the Omarchy theme**, live: switch the theme and the monitor
   recolors within a second. Status colors keep fixed hues (green, amber, red),
   with lightness adjusted for contrast on the current background.
+- **Remote machines and services.** Servers with `node_exporter`, reached
+  through an SSH tunnel that eyemon opens itself, and HTTP health checks. Each
+  one gets a row with its level; a server that stops answering is `down`, and
+  the eye closes.
 - **Cheap to run.** About 3 % of one core at 30 fps on a 200×55 terminal, and it
   slows the eye down to 8 fps while the machine is busy.
 
-Linux only for now. Remote machines (node_exporter over SSH, a small agent) are
-planned after the MVP.
+Linux only for now. A small agent of its own is planned next.
 
 ## Install
 
@@ -76,7 +79,7 @@ has no processes, eyemon stops polling for 20 s so it can fall asleep. Set
 | `e` | eye: normal → full screen → hidden |
 | `s` | sort processes by CPU or RAM |
 | `/` | filter processes; `Enter` keeps the filter, `Esc` clears it |
-| `Tab`, `Shift-Tab` | next panel (terminals narrower than 120 columns) |
+| `Tab`, `Shift-Tab` | next panel, targets included (terminals narrower than 120 columns) |
 | `1`–`9` | switch preset |
 | `n` | mute or unmute desktop notifications |
 | `?` | help: keys, presets and where the files are |
@@ -102,6 +105,51 @@ level = "info"             # technical log: error, warn, info, debug, trace
 [gpu]
 wake_dgpu = false          # poll a sleeping discrete GPU anyway
 ```
+
+### Remote machines and health checks
+
+```toml
+# A server with node_exporter listening on 127.0.0.1:9100 (no public port).
+# eyemon runs `ssh -N -L <free local port>:127.0.0.1:9100 vps` and scrapes
+# through it; your keys and ~/.ssh/config are used as they are.
+[[host]]
+name = "vps"
+ssh = "vps"                # a Host from ~/.ssh/config, or user@host
+# remote_port = 9100
+# interval_s = 5
+
+# Or scrape directly, e.g. on a LAN:
+[[host]]
+name = "nas"
+url = "http://10.0.0.5:9100/metrics"
+
+# An HTTP endpoint: 2xx and 3xx are fine.
+[[check]]
+name = "api"
+url = "https://example.com/health"
+# interval_s = 30
+# timeout_s = 5
+# slow_ms = 1000           # slower answers are an alert
+```
+
+On the server, bind `node_exporter` to localhost so it is reachable only through
+the tunnel: `node_exporter --web.listen-address=127.0.0.1:9100`.
+
+How the levels work:
+
+- A host uses the thresholds of the active preset (CPU, RAM, swap, disk,
+  network, disk IO, temperature if it has sensors), just like this machine.
+  Its events and notifications are prefixed with its name (`vps/disk_used_pct`).
+- A host or a check is `down` after three failures in a row: no SSH, a refused
+  connection, a timeout, an HTTP error. The reason is shown as it came, for
+  example `ssh: Permission denied (publickey).`
+- A check is an alert when it answers slower than `slow_ms`, or when at least
+  20 % of its last 20 requests failed.
+- The eye shows the worst of everything and looks at the targets panel when a
+  remote target is the problem. A target going down sends a notification.
+
+SSH runs with `BatchMode=yes`, so it never asks for a password inside the
+terminal: use a key (and `ssh-agent` if the key has a passphrase).
 
 Command line options override the file: `--preset`, `--theme`, `--fps`,
 `--no-notify`, `--calm-motion` (no saccades), `--half-blocks` (smoother eye,
@@ -223,8 +271,10 @@ eyemon --simulate storm      # network bursts and a hot GPU
 eyemon --simulate calm
 ```
 
-The host is called `demo` and the process list is made up, so a recording
-shows nothing of your machine.
+The host is called `demo`, the process list and the two remote targets
+(`web-1` and `api`) are made up, and nothing connects anywhere, so a recording
+shows nothing of your machine. In the storm the `api` check gets slow and then
+goes down for half a minute.
 
 Each scenario loops. Add `--no-notify` to keep your desktop quiet.
 
