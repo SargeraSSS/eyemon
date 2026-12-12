@@ -4,9 +4,11 @@
 
 pub mod color;
 pub mod config;
+pub mod detect;
 pub mod health;
 pub mod model;
 pub mod mood;
+pub mod preset;
 pub mod reading;
 pub mod state;
 pub mod theme;

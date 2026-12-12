@@ -247,7 +247,10 @@ fn spawn_state(config: &Config) -> Result<watch::Receiver<Arc<Snapshot>>> {
         ),
     ];
 
-    let mut engine = StateEngine::new(history_len(config));
+    let mut engine = StateEngine::new(
+        history_len(config),
+        &eyemon_core::preset::Preset::default_preset(),
+    );
     for (id, interval, factory) in factories {
         engine.register(id, interval);
         eyemon_sources::spawn(id, factory, tx.clone())

@@ -8,8 +8,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::detect::{Detector, MetricStatus};
 use crate::health::{Health, HealthTracker};
 use crate::model::{Event, EventKind, Level, MB, MetricId, Severity};
+use crate::preset::Preset;
 use crate::reading::{
     GpuReading, ProcInfo, Reading, SensorReading, SourceId, SourceMsg, SystemReading, ZramReading,
 };
@@ -34,6 +36,11 @@ pub struct Snapshot {
     pub health: Vec<(SourceId, Health)>,
     pub events: Arc<[Event]>,
     pub level: Level,
+    /// When `level` last changed.
+    pub level_since: Option<Instant>,
+    /// The metric responsible for `level`, if it is not calm.
+    pub worst: Option<MetricId>,
+    pub status: BTreeMap<MetricId, MetricStatus>,
     /// 95th percentile of the total network rate over the history, bytes/s.
     pub net_scale_bps: f64,
 }
@@ -45,6 +52,10 @@ impl Snapshot {
 
     pub fn history(&self, metric: MetricId) -> &[f32] {
         self.history.get(&metric).map_or(&[], |h| h)
+    }
+
+    pub fn level_of(&self, metric: MetricId) -> Level {
+        self.status.get(&metric).map_or(Level::Calm, |s| s.level)
     }
 
     pub fn health(&self, source: SourceId) -> Health {
@@ -91,12 +102,15 @@ pub struct StateEngine {
     values: BTreeMap<MetricId, f32>,
     rings: BTreeMap<MetricId, VecDeque<f32>>,
     events: VecDeque<Event>,
+    detector: Detector,
     level: Level,
+    level_since: Option<Instant>,
+    worst: Option<MetricId>,
 }
 
 impl StateEngine {
     /// `capacity` is the number of history points kept per metric.
-    pub fn new(capacity: usize) -> Self {
+    pub fn new(capacity: usize, preset: &Preset) -> Self {
         StateEngine {
             capacity: capacity.max(2),
             seq: 0,
@@ -110,7 +124,10 @@ impl StateEngine {
             values: BTreeMap::new(),
             rings: BTreeMap::new(),
             events: VecDeque::new(),
+            detector: Detector::new(preset),
             level: Level::Calm,
+            level_since: None,
+            worst: None,
         }
     }
 
@@ -119,8 +136,9 @@ impl StateEngine {
         self.last_health.insert(source, HealthKind::Starting);
     }
 
-    /// Applies one message from a source. Returns metrics that got a new value.
-    pub fn on_msg(&mut self, msg: SourceMsg) -> Vec<(MetricId, f32)> {
+    /// Applies one message from a source. Returns new events (level changes,
+    /// anomalies) so the caller can journal and notify them.
+    pub fn on_msg(&mut self, msg: SourceMsg) -> Vec<Event> {
         match msg {
             SourceMsg::Sample {
                 source,
@@ -128,20 +146,26 @@ impl StateEngine {
                 reading,
             } => {
                 self.health.seen(source, at);
-                let updates = self.apply(reading);
-                for &(metric, value) in &updates {
+                let mut events = Vec::new();
+                for (metric, value) in self.apply(reading) {
                     self.values.insert(metric, value);
                     let ring = self.rings.entry(metric).or_default();
                     if ring.len() == self.capacity {
                         ring.pop_front();
                     }
                     ring.push_back(value);
+                    events.extend(self.detector.on_value(metric, value, at));
                 }
-                updates
+                self.update_level(at);
+                for e in &events {
+                    self.push_event(e.clone());
+                }
+                events
             }
-            SourceMsg::Unavailable { source, reason, .. } => {
+            SourceMsg::Unavailable { source, at, reason } => {
                 self.health.unavailable(source, reason);
                 self.forget(source);
+                self.update_level(at);
                 Vec::new()
             }
             SourceMsg::Failed { source, error, .. } => {
@@ -149,6 +173,20 @@ impl StateEngine {
                 Vec::new()
             }
         }
+    }
+
+    fn update_level(&mut self, at: Instant) {
+        let (level, worst) = self.detector.worst();
+        if level != self.level {
+            self.level_since = Some(at);
+        }
+        self.level = level;
+        self.worst = worst;
+    }
+
+    /// Switches detection parameters (a new preset); history and levels stay.
+    pub fn set_preset(&mut self, preset: &Preset) {
+        self.detector.set_preset(preset);
     }
 
     /// Stores the reading and returns the metric values it carries.
@@ -220,11 +258,8 @@ impl StateEngine {
         };
         for m in metrics {
             self.values.remove(m);
+            self.detector.forget(*m);
         }
-    }
-
-    pub fn set_level(&mut self, level: Level) {
-        self.level = level;
     }
 
     pub fn push_event(&mut self, event: Event) {
@@ -295,6 +330,9 @@ impl StateEngine {
             health: self.health.all(now),
             events: self.events.iter().cloned().collect(),
             level: self.level,
+            level_since: self.level_since,
+            worst: self.worst,
+            status: self.detector.statuses(),
             net_scale_bps,
         }
     }
@@ -340,7 +378,7 @@ mod tests {
 
     #[test]
     fn keeps_a_bounded_history() {
-        let mut e = StateEngine::new(3);
+        let mut e = StateEngine::new(3, &Preset::default_preset());
         let t = Instant::now();
         e.register(SourceId::System, Duration::from_secs(1));
         for cpu in [10.0, 20.0, 30.0, 40.0] {
@@ -354,7 +392,7 @@ mod tests {
 
     #[test]
     fn asleep_gpu_has_no_metrics() {
-        let mut e = StateEngine::new(10);
+        let mut e = StateEngine::new(10, &Preset::default_preset());
         let t = Instant::now();
         e.register(SourceId::Gpu, Duration::from_secs(1));
         let stats = GpuStats {
@@ -369,14 +407,13 @@ mod tests {
             Reading::Gpu(GpuReading::Active(stats)),
         ));
         assert_eq!(e.snapshot(t).value(MetricId::VramPct), Some(50.0));
-        let updates = e.on_msg(sample(SourceId::Gpu, t, Reading::Gpu(GpuReading::Asleep)));
-        assert!(updates.is_empty());
+        e.on_msg(sample(SourceId::Gpu, t, Reading::Gpu(GpuReading::Asleep)));
         assert_eq!(e.snapshot(t).gpu, Some(GpuReading::Asleep));
     }
 
     #[test]
     fn health_changes_become_events() {
-        let mut e = StateEngine::new(10);
+        let mut e = StateEngine::new(10, &Preset::default_preset());
         let t0 = Instant::now();
         let sec = Duration::from_secs(1);
         e.register(SourceId::System, sec);
@@ -396,7 +433,7 @@ mod tests {
 
     #[test]
     fn unavailable_source_drops_its_values() {
-        let mut e = StateEngine::new(10);
+        let mut e = StateEngine::new(10, &Preset::default_preset());
         let t = Instant::now();
         e.register(SourceId::Sensors, Duration::from_secs(1));
         let s = SensorReading {
@@ -416,7 +453,7 @@ mod tests {
 
     #[test]
     fn network_scale_is_a_high_percentile_with_a_floor() {
-        let mut e = StateEngine::new(100);
+        let mut e = StateEngine::new(100, &Preset::default_preset());
         let t = Instant::now();
         e.register(SourceId::System, Duration::from_secs(1));
         for i in 0..100 {
@@ -429,5 +466,44 @@ mod tests {
         }
         // 4 % of spikes sit above the 95th percentile, so the scale stays at the floor.
         assert_eq!(e.snapshot(t).net_scale_bps, MIN_NET_SCALE_BPS);
+    }
+
+    #[test]
+    fn a_hot_cpu_raises_the_overall_level() {
+        let mut e = StateEngine::new(100, &Preset::default_preset());
+        let t0 = Instant::now();
+        e.register(SourceId::Sensors, Duration::from_secs(1));
+        let mut events = Vec::new();
+        for i in 0..25 {
+            let s = SensorReading {
+                cpu_temp: Some(99.0),
+                ..SensorReading::default()
+            };
+            events.extend(e.on_msg(sample(
+                SourceId::Sensors,
+                t0 + Duration::from_secs(i),
+                Reading::Sensors(s),
+            )));
+        }
+        let snap = e.snapshot(t0);
+        assert_eq!(snap.level, Level::Critical);
+        assert_eq!(snap.worst, Some(MetricId::CpuTemp));
+        assert_eq!(snap.level_of(MetricId::CpuTemp), Level::Critical);
+        assert!(events.iter().any(|e| matches!(
+            e.kind,
+            EventKind::Level {
+                to: Level::Critical,
+                ..
+            }
+        )));
+        assert!(snap.events.iter().any(|e| e.subject == "cpu_temp"));
+
+        // The sensor disappears: its level must not linger.
+        e.on_msg(SourceMsg::Unavailable {
+            source: SourceId::Sensors,
+            at: t0,
+            reason: "gone".into(),
+        });
+        assert_eq!(e.snapshot(t0).level, Level::Calm);
     }
 }

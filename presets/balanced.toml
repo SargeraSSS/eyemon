@@ -1,0 +1,77 @@
+# The default preset. Copy it to ~/.config/eyemon/presets/ and edit to taste.
+name = "balanced"
+key = 1
+
+# z-score against an EWMA baseline: feeds the event log and the eye only.
+# It never sends notifications (a gaming laptop at 100% CPU is normal).
+[detect]
+half_life_s = 120
+z_enter = 3.2
+z_exit = 1.5
+min_std_frac = 0.01
+
+[eye]
+shader = "proto"
+fps_max = 30
+fps_eco = 8
+eco_cpu_pct = 85
+half_blocks = false
+
+[notify]
+enabled = true
+min_level = "critical"
+cooldown_s = 600
+
+# Absolute thresholds: warn → alert, crit → critical. hold_s is how long the
+# value must stay above before the level rises. clear (default 0.95 × warn) is
+# where alert ends. Rates are in MB/s.
+[[rule]]
+metric = "cpu_temp"
+warn = 90.0
+crit = 98.0
+hold_s = 20
+
+[[rule]]
+metric = "gpu_temp"
+warn = 80.0
+crit = 87.0
+hold_s = 20
+
+[[rule]]
+metric = "gpu_vram_used_pct"
+warn = 92.0
+crit = 98.0
+hold_s = 10
+
+[[rule]]
+metric = "ram_used_pct"
+warn = 85.0
+crit = 93.0
+hold_s = 30
+
+[[rule]]
+metric = "swap_rate_mb_s"
+warn = 20.0
+crit = 80.0
+hold_s = 30
+
+[[rule]]
+metric = "disk_used_pct"
+warn = 85.0
+crit = 95.0
+hold_s = 0
+
+[[rule]]
+metric = "top_proc_rss_pct"
+warn = 50.0
+crit = 70.0
+hold_s = 30
+
+# Which metric drives which part of the eye.
+[mapping]
+pupil = "cpu_total"
+pulse = "cpu_total"
+redness = "ram_used_pct"
+iris_spin = "net_total_mb_s"
+twitch = "cpu_temp"
+heat = "gpu_temp"

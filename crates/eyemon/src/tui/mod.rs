@@ -263,7 +263,7 @@ mod tests {
     /// A machine with a fixed, deterministic history.
     fn fixture() -> State {
         let t = Instant::now();
-        let mut e = StateEngine::new(120);
+        let mut e = StateEngine::new(120, &eyemon_core::preset::Preset::default_preset());
         for id in SourceId::ALL {
             e.register(id, Duration::from_secs(1));
         }
