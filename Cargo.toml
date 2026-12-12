@@ -12,6 +12,12 @@ publish = false
 eyemon-core = { path = "crates/eyemon-core" }
 eyemon-sources = { path = "crates/eyemon-sources" }
 anyhow = "1"
+ratatui = "0.30"
+crossterm = { version = "0.29", features = ["event-stream"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "time", "sync"] }
+futures-util = "0.3"
+sysinfo = "0.40"
+insta = "1.49"
 clap = { version = "4.6", features = ["derive"] }
 directories = "6"
 serde = { version = "1", features = ["derive"] }

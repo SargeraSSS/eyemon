@@ -2,4 +2,7 @@
 //! presets and theme handling. No IO and no terminal access live here,
 //! so everything in this crate is easy to unit test.
 
+pub mod color;
 pub mod config;
+pub mod model;
+pub mod theme;
