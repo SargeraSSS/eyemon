@@ -9,6 +9,7 @@
 pub mod gpu;
 pub mod processes;
 pub mod sensors;
+pub mod sim;
 pub mod system;
 pub mod zram;
 

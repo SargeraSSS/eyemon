@@ -175,7 +175,7 @@ fn draw_header(buf: &mut Buffer, area: Rect, state: &State) {
         Span::styled(
             format!(
                 "{} · preset {} · theme {}",
-                state.host, state.config.preset, theme.name
+                state.host, state.preset.name, theme.name
             ),
             fg(theme.muted),
         ),
@@ -233,7 +233,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use eyemon_core::config::Config;
     use eyemon_core::mood::Mood;
     use eyemon_core::reading::{
         DiskInfo, GpuReading, GpuStats, ProcInfo, Reading, SensorReading, SourceId, SourceMsg,
@@ -345,7 +344,10 @@ mod tests {
             ])),
         ));
         State {
-            config: Config::default(),
+            preset: eyemon_core::preset::Preset::default_preset(),
+            mapping: eyemon_core::preset::Preset::default_preset()
+                .resolved_mapping()
+                .unwrap(),
             theme: Theme::from_omarchy_toml("solitude", SOLITUDE).unwrap(),
             shader: Box::new(ProtoEye::new()),
             mood: Mood::new(1),

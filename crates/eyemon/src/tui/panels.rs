@@ -2,14 +2,18 @@
 
 use std::time::SystemTime;
 
+use eyemon_core::color::Color;
+use eyemon_core::detect::fmt_value;
 use eyemon_core::health::Health;
-use eyemon_core::model::{MetricId, Severity};
+use eyemon_core::model::{Level, MetricId, Severity};
 use eyemon_core::reading::{GpuReading, SourceId};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 
-use super::widgets::{area_chart, bar, bytes, facts, fg, gib, panel, rate, render_panel, uptime};
+use super::widgets::{
+    Fact, area_chart, bar, bytes, facts, fg, gib, panel, rate, render_panel, uptime,
+};
 use crate::app::{ProcSort, State};
 
 /// Note for a source that is not delivering, or `None` if it is fine.
@@ -55,20 +59,20 @@ pub fn cpu(buf: &mut Buffer, area: Rect, state: &State) {
         return;
     }
 
-    let mut items = vec![(
-        "load".to_owned(),
+    let mut items = vec![Fact::new(
+        "load",
         format!("{:.2} {:.2} {:.2}", sys.load[0], sys.load[1], sys.load[2]),
     )];
     if let Some(t) = snap.sensors.as_ref().and_then(|s| s.cpu_temp) {
-        items.push((String::new(), format!("{t:.0}°C")));
+        items.push(Fact::new("", format!("{t:.0}°C")).color(level_color(state, MetricId::CpuTemp)));
     }
     if let Some(s) = &snap.sensors
         && !s.fans.is_empty()
     {
         let rpm: Vec<String> = s.fans.iter().map(|(_, r)| r.to_string()).collect();
-        items.push(("fans".into(), format!("{} rpm", rpm.join("/"))));
+        items.push(Fact::new("fans", format!("{} rpm", rpm.join("/"))));
     }
-    items.push(("up".into(), uptime(sys.uptime_s)));
+    items.push(Fact::new("up", uptime(sys.uptime_s)));
     let lead = (format!("{:.0}%", sys.cpu_pct), theme.fg);
     buf.set_line(
         inner.x,
@@ -162,15 +166,17 @@ pub fn gpu(buf: &mut Buffer, area: Rect, state: &State) {
         None => format!("{:.0} W", stats.power_w),
     };
     let mut items = vec![
-        (
-            "vram".to_owned(),
+        Fact::new(
+            "vram",
             format!("{} / {}", gib(stats.vram_used), gib(stats.vram_total)),
-        ),
-        (String::new(), format!("{:.0}°C", stats.temp_c)),
-        (String::new(), power),
+        )
+        .color(level_color(state, MetricId::VramPct)),
+        Fact::new("", format!("{:.0}°C", stats.temp_c))
+            .color(level_color(state, MetricId::GpuTemp)),
+        Fact::new("", power),
     ];
     if let Some(mhz) = stats.clock_mhz {
-        items.push((String::new(), format!("{mhz} MHz")));
+        items.push(Fact::new("", format!("{mhz} MHz")));
     }
     let lead = (format!("{:.0}%", stats.util_pct), theme.fg);
     buf.set_line(
@@ -209,16 +215,18 @@ pub fn memory(buf: &mut Buffer, area: Rect, state: &State) {
         ),
     );
     let Some(sys) = &snap.system else { return };
-    let mut rows: Vec<(String, f32, String)> = vec![
+    let mut rows: Vec<(String, f32, String, Option<Color>)> = vec![
         (
             "RAM".into(),
             sys.ram_pct() / 100.0,
             format!("{} / {}", gib(sys.ram_used), gib(sys.ram_total)),
+            level_color(state, MetricId::RamPct),
         ),
         (
             "swap".into(),
             sys.swap_pct() / 100.0,
             format!("{} / {}", gib(sys.swap_used), gib(sys.swap_total)),
+            level_color(state, MetricId::SwapPct),
         ),
     ];
     if let Some(z) = snap.zram
@@ -233,13 +241,24 @@ pub fn memory(buf: &mut Buffer, area: Rect, state: &State) {
                 bytes(z.orig_bytes),
                 bytes(z.mem_used)
             ),
+            None,
         ));
     }
+    let fullest = sys
+        .disks
+        .iter()
+        .map(|d| d.used_pct())
+        .fold(0.0_f32, f32::max);
     for d in &sys.disks {
+        // The disk rule watches the fullest disk; only that one gets its color.
+        let color = (d.used_pct() >= fullest)
+            .then(|| level_color(state, MetricId::DiskFullest))
+            .flatten();
         rows.push((
             d.mount.clone(),
             d.used_pct() / 100.0,
             format!("{} / {}", gib(d.used), gib(d.total)),
+            color,
         ));
     }
     let label_w = rows
@@ -251,7 +270,7 @@ pub fn memory(buf: &mut Buffer, area: Rect, state: &State) {
         + 1;
     let value_w = rows.iter().map(|r| r.2.chars().count()).max().unwrap_or(0);
     let mut y = inner.y;
-    for (label, frac, value) in &rows {
+    for (label, frac, value, color) in &rows {
         if y >= inner.bottom() {
             return;
         }
@@ -262,7 +281,7 @@ pub fn memory(buf: &mut Buffer, area: Rect, state: &State) {
             label_w,
             *frac,
             &format!("{value:>value_w$}"),
-            theme.accent,
+            color.unwrap_or(theme.accent),
             theme,
         );
         y += 1;
@@ -271,16 +290,19 @@ pub fn memory(buf: &mut Buffer, area: Rect, state: &State) {
         // Leave a blank line before the IO facts when there is room.
         let io_y = if y + 1 < inner.bottom() { y + 1 } else { y };
         let mut items = vec![
-            ("read".into(), rate(sys.disk_read_bps)),
-            ("write".into(), rate(sys.disk_write_bps)),
+            Fact::new("read", rate(sys.disk_read_bps)),
+            Fact::new("write", rate(sys.disk_write_bps)),
         ];
         if let Some(z) = snap.zram
             && z.swap_in_bps + z.swap_out_bps > 0.0
         {
-            items.push(("swapping".into(), rate(z.swap_in_bps + z.swap_out_bps)));
+            items.push(
+                Fact::new("swapping", rate(z.swap_in_bps + z.swap_out_bps))
+                    .color(level_color(state, MetricId::SwapRate)),
+            );
         }
         if let Some(t) = snap.sensors.as_ref().and_then(|s| s.nvme_temp) {
-            items.push(("nvme".into(), format!("{t:.0}°C")));
+            items.push(Fact::new("nvme", format!("{t:.0}°C")));
         }
         buf.set_line(inner.x, io_y, &facts(theme, None, &items), inner.width);
     }
@@ -310,10 +332,10 @@ pub fn network(buf: &mut Buffer, area: Rect, state: &State) {
     }
     let peak = |m: MetricId| snap.history(m).iter().copied().fold(0.0_f32, f32::max);
     let items = vec![
-        ("↓".to_owned(), rate(sys.net_rx_bps)),
-        ("↑".to_owned(), rate(sys.net_tx_bps)),
-        ("peak ↓".to_owned(), rate(f64::from(peak(MetricId::NetRx)))),
-        ("peak ↑".to_owned(), rate(f64::from(peak(MetricId::NetTx)))),
+        Fact::new("↓", rate(sys.net_rx_bps)),
+        Fact::new("↑", rate(sys.net_tx_bps)),
+        Fact::new("peak ↓", rate(f64::from(peak(MetricId::NetRx)))),
+        Fact::new("peak ↑", rate(f64::from(peak(MetricId::NetTx)))),
     ];
     buf.set_line(inner.x, inner.y, &facts(theme, None, &items), inner.width);
     let rest = Rect::new(
@@ -373,20 +395,41 @@ pub fn events(buf: &mut Buffer, area: Rect, state: &State) {
     }
 }
 
+/// One line per watched machine. For now only this one: its level and why.
 pub fn targets(buf: &mut Buffer, area: Rect, state: &State) {
     let theme = &state.theme;
+    let snap = &state.snap;
     let inner = render_panel(
         buf,
         area,
-        panel(theme, "targets", Some("local only".into()), true),
+        panel(theme, "targets", Some("1 machine".into()), false),
     );
-    let text = "remote servers (node_exporter, health checks) arrive after the MVP";
-    buf.set_line(
-        inner.x,
-        inner.y,
-        &Line::styled(text, fg(theme.muted)),
-        inner.width,
-    );
+    if inner.height == 0 {
+        return;
+    }
+    let level = snap.level;
+    let reason = match snap.worst.and_then(|m| snap.status.get(&m).map(|s| (m, s))) {
+        Some((m, s)) => format!("{} {}", m.label(), fmt_value(m, s.value)),
+        None => match snap.status.values().filter(|s| s.anomalous).count() {
+            0 => "all within thresholds".to_owned(),
+            n => format!("{n} unusual metric{}", if n == 1 { "" } else { "s" }),
+        },
+    };
+    let line = Line::from(vec![
+        Span::styled("● ", fg(theme.status(level))),
+        Span::styled(format!("{:<12}", state.host), fg(theme.fg)),
+        Span::styled(format!("{:<9}", level.to_string()), fg(theme.status(level))),
+        Span::styled(reason, fg(theme.muted)),
+    ]);
+    buf.set_line(inner.x, inner.y, &line, inner.width);
+}
+
+/// The status color of a metric that is not calm.
+fn level_color(state: &State, metric: MetricId) -> Option<Color> {
+    match state.snap.level_of(metric) {
+        Level::Calm => None,
+        level => Some(state.theme.status(level)),
+    }
 }
 
 pub fn processes(buf: &mut Buffer, area: Rect, state: &State) {

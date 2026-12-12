@@ -136,24 +136,46 @@ pub fn bar(
 }
 
 /// A row of `key value` pairs separated by dots: `load 1.1 · 52°C · up 3h`.
-pub fn facts<'a>(
-    theme: &Theme,
-    lead: Option<(String, Color)>,
-    items: &[(String, String)],
-) -> Line<'a> {
+/// One `key value` pair in a facts line; `color` overrides the value color.
+#[derive(Debug, Clone)]
+pub struct Fact {
+    pub key: String,
+    pub value: String,
+    pub color: Option<Color>,
+}
+
+impl Fact {
+    pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Fact {
+            key: key.into(),
+            value: value.into(),
+            color: None,
+        }
+    }
+
+    pub fn color(mut self, color: Option<Color>) -> Self {
+        self.color = color;
+        self
+    }
+}
+
+pub fn facts<'a>(theme: &Theme, lead: Option<(String, Color)>, items: &[Fact]) -> Line<'a> {
     let mut spans = Vec::new();
     if let Some((text, color)) = lead {
         spans.push(Span::styled(text, fg(color).add_modifier(Modifier::BOLD)));
         spans.push(Span::raw("  "));
     }
-    for (i, (k, v)) in items.iter().enumerate() {
+    for (i, f) in items.iter().enumerate() {
         if i > 0 {
             spans.push(Span::styled(" · ", fg(theme.muted)));
         }
-        if !k.is_empty() {
-            spans.push(Span::styled(format!("{k} "), fg(theme.muted)));
+        if !f.key.is_empty() {
+            spans.push(Span::styled(format!("{} ", f.key), fg(theme.muted)));
         }
-        spans.push(Span::styled(v.clone(), fg(theme.fg)));
+        spans.push(Span::styled(
+            f.value.clone(),
+            fg(f.color.unwrap_or(theme.fg)),
+        ));
     }
     Line::from(spans)
 }

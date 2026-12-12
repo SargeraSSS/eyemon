@@ -1,7 +1,9 @@
 mod app;
 mod eye;
+mod journal;
 mod logs;
 mod paths;
+mod presets;
 mod theme;
 mod tui;
 
@@ -42,6 +44,10 @@ struct Cli {
     /// Draw the eye with half blocks: twice the vertical resolution, no ASCII look.
     #[arg(long)]
     half_blocks: bool,
+
+    /// Replace real sources with a simulated scenario: calm, overheat, leak, storm.
+    #[arg(long, value_name = "SCENARIO", hide = true)]
+    simulate: Option<eyemon_sources::sim::Scenario>,
 
     /// Level of the technical log.
     #[arg(long, value_name = "LEVEL")]
@@ -118,6 +124,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 fps: cli.fps,
                 calm_motion: cli.calm_motion,
                 half_blocks: cli.half_blocks,
+                simulate: cli.simulate,
             };
             app::run(config, &paths, opts)?;
             Ok(ExitCode::SUCCESS)

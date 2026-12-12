@@ -6,14 +6,16 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use eyemon_core::config::Config;
-use eyemon_core::model::MetricId;
+use eyemon_core::model::{Event as SysEvent, EventKind, Severity};
 use eyemon_core::mood::{Mood, MoodTarget, Motion};
+use eyemon_core::preset::{Preset, ResolvedMapping};
 use eyemon_core::reading::{SourceId, SourceMsg};
 use eyemon_core::state::{Snapshot, StateEngine};
 use eyemon_core::theme::Theme;
+use eyemon_sources::sim::{Scenario, SimSource};
 use eyemon_sources::{Factory, Source, gpu, processes, sensors, system, zram};
 use futures_util::StreamExt;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::eye::{EyeShader, ProtoEye};
@@ -31,6 +33,8 @@ pub struct RunOptions {
     pub fps: Option<u32>,
     pub calm_motion: bool,
     pub half_blocks: bool,
+    /// Replace real sources with a simulated scenario.
+    pub simulate: Option<Scenario>,
 }
 
 /// How much room the eye gets.
@@ -104,7 +108,8 @@ pub struct Ui {
 
 /// Everything the UI draws from.
 pub struct State {
-    pub config: Config,
+    pub preset: Preset,
+    pub mapping: ResolvedMapping,
     pub theme: Theme,
     pub shader: Box<dyn EyeShader>,
     pub mood: Mood,
@@ -140,23 +145,37 @@ pub fn run(config: Config, paths: &Paths, opts: RunOptions) -> Result<()> {
 async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()> {
     let theme = crate::theme::load(paths, &config.theme);
     tracing::info!(theme = %theme.name, truecolor = theme.rgb.is_some(), "theme loaded");
+    let (preset, preset_note) = crate::presets::load(&paths.presets_dir, &config.preset);
+    let mapping = preset
+        .resolved_mapping()
+        .context("invalid preset mapping")?;
 
-    let snapshots = spawn_state(&config)?;
+    let (events_tx, _) = broadcast::channel::<SysEvent>(64);
+    // A simulation must not leave fake incidents in the real journal.
+    if opts.simulate.is_none() {
+        spawn_journal(paths.state_dir.clone(), events_tx.subscribe())?;
+    }
+    if let Some(note) = preset_note {
+        let _ = events_tx.send(SysEvent::note(Severity::Warn, "eyemon", note));
+    }
+    let snapshots = spawn_state(&config, &preset, opts.simulate, events_tx.clone())?;
     spawn_daily_prune(paths.clone(), config.clone());
 
     let fps = opts.fps.unwrap_or(30).clamp(1, 120);
+    let half_blocks = opts.half_blocks || preset.eye.half_blocks;
     let mut state = State {
+        preset,
+        mapping,
         theme,
         shader: Box::new(ProtoEye::new()),
         mood: Mood::new(seed()),
         snap: snapshots.borrow().clone(),
         ui: Ui::default(),
         aspect: cell_aspect(),
-        half_blocks: opts.half_blocks,
+        half_blocks,
         t: 0.0,
         host: hostname(),
         clock: String::new(),
-        config,
     };
     let motion = Motion {
         calm: opts.calm_motion,
@@ -179,7 +198,7 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                 state.t = now.duration_since(start).as_secs_f64();
                 state.snap = snapshots.borrow().clone();
                 state.clock = chrono::Local::now().format("%H:%M:%S").to_string();
-                let target = mood_target(&state.snap);
+                let target = MoodTarget::from_snapshot(&state.snap, &state.mapping, now);
                 state.mood.step(&target, dt, state.t, motion);
                 terminal.draw(|frame| tui::draw(frame, &mut state)).context("cannot draw")?;
             }
@@ -202,24 +221,19 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     Ok(())
 }
 
-fn mood_target(snap: &Snapshot) -> MoodTarget {
-    let net =
-        snap.value(MetricId::NetRx).unwrap_or(0.0) + snap.value(MetricId::NetTx).unwrap_or(0.0);
-    MoodTarget::from_basics(
-        snap.value(MetricId::CpuTotal).unwrap_or(0.0),
-        snap.value(MetricId::RamPct).unwrap_or(0.0),
-        (f64::from(net) / snap.net_scale_bps) as f32,
-        snap.level,
-    )
-}
-
-/// Starts every local source and the state task; returns the snapshot stream.
-fn spawn_state(config: &Config) -> Result<watch::Receiver<Arc<Snapshot>>> {
+/// Starts every source and the state task; returns the snapshot stream.
+/// New events (level changes, anomalies, source health) go to `events`.
+fn spawn_state(
+    config: &Config,
+    preset: &Preset,
+    simulate: Option<Scenario>,
+    events: broadcast::Sender<SysEvent>,
+) -> Result<watch::Receiver<Arc<Snapshot>>> {
     let base = Duration::from_millis(config.sample_interval_ms);
     let (tx, mut rx) = mpsc::channel::<SourceMsg>(256);
     let wake_dgpu = config.gpu.wake_dgpu;
 
-    let factories: Vec<(SourceId, Duration, Factory)> = vec![
+    let mut factories: Vec<(SourceId, Duration, Factory)> = vec![
         (
             SourceId::System,
             base,
@@ -246,11 +260,21 @@ fn spawn_state(config: &Config) -> Result<watch::Receiver<Arc<Snapshot>>> {
             boxed(move || Ok(zram::ZramSource::new(base * 2))),
         ),
     ];
+    if let Some(scenario) = simulate {
+        for (id, interval, factory) in &mut factories {
+            if matches!(id, SourceId::System | SourceId::Sensors | SourceId::Gpu) {
+                let (id, interval) = (*id, *interval);
+                *factory = boxed(move || Ok(SimSource::new(id, scenario, interval)));
+            }
+        }
+        let _ = events.send(SysEvent::note(
+            Severity::Info,
+            "eyemon",
+            format!("simulating {scenario:?}"),
+        ));
+    }
 
-    let mut engine = StateEngine::new(
-        history_len(config),
-        &eyemon_core::preset::Preset::default_preset(),
-    );
+    let mut engine = StateEngine::new(history_len(config), preset);
     for (id, interval, factory) in factories {
         engine.register(id, interval);
         eyemon_sources::spawn(id, factory, tx.clone())
@@ -259,24 +283,34 @@ fn spawn_state(config: &Config) -> Result<watch::Receiver<Arc<Snapshot>>> {
     drop(tx);
 
     let (snap_tx, snap_rx) = watch::channel(Arc::new(engine.snapshot(Instant::now())));
+    let mut notes = events.subscribe();
     tokio::spawn(async move {
         let mut health = tokio::time::interval(HEALTH_EVERY);
         health.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
-            tokio::select! {
+            let new_events = tokio::select! {
                 msg = rx.recv() => {
                     let Some(msg) = msg else { break };
-                    engine.on_msg(msg);
+                    let mut new_events = engine.on_msg(msg);
                     // Coalesce a burst of messages into one snapshot.
                     while let Ok(msg) = rx.try_recv() {
-                        engine.on_msg(msg);
+                        new_events.extend(engine.on_msg(msg));
                     }
+                    new_events
                 }
-                _ = health.tick() => {
-                    for event in engine.check_health(Instant::now()) {
-                        tracing::info!(subject = %event.subject, text = %event.text, "source health");
+                _ = health.tick() => engine.check_health(Instant::now()),
+                // Notes from elsewhere in the app also belong in the events panel.
+                note = notes.recv() => {
+                    if let Ok(note) = note
+                        && note.kind == EventKind::Note
+                    {
+                        engine.push_event(note);
                     }
+                    Vec::new()
                 }
+            };
+            for event in new_events {
+                let _ = events.send(event);
             }
             if snap_tx
                 .send(Arc::new(engine.snapshot(Instant::now())))
@@ -287,6 +321,35 @@ fn spawn_state(config: &Config) -> Result<watch::Receiver<Arc<Snapshot>>> {
         }
     });
     Ok(snap_rx)
+}
+
+/// Writes every event to the journal on its own thread (file IO blocks).
+fn spawn_journal(dir: std::path::PathBuf, mut rx: broadcast::Receiver<SysEvent>) -> Result<()> {
+    std::thread::Builder::new()
+        .name("eyemon-journal".into())
+        .spawn(move || {
+            let mut journal = crate::journal::Journal::new(dir);
+            loop {
+                match rx.blocking_recv() {
+                    Ok(event) => {
+                        if let Err(err) = journal.write(&event) {
+                            tracing::warn!(%err, "cannot write the event journal");
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        let note = SysEvent::note(
+                            Severity::Warn,
+                            "eyemon",
+                            format!("journal skipped {n} events"),
+                        );
+                        let _ = journal.write(&note);
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        })
+        .context("cannot start the journal thread")?;
+    Ok(())
 }
 
 fn boxed<S, F>(mut make: F) -> Factory

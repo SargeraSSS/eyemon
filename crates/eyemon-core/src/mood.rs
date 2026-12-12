@@ -3,7 +3,14 @@
 //!
 //! Formulas and rates come from `proto/monitor.html` (see PLAN.md, 5.4, 5.5, 5.7).
 
-use crate::model::Level;
+use std::time::{Duration, Instant};
+
+use crate::model::{Level, MetricId};
+use crate::preset::{MapSource, ResolvedMapping};
+use crate::state::Snapshot;
+
+/// Tears start after the system has been critical for this long.
+pub const TEARS_AFTER: Duration = Duration::from_secs(10);
 
 /// What the eye should look like, derived from the current metrics.
 /// All values are targets; [`Mood::step`] eases towards them.
@@ -82,6 +89,100 @@ impl MoodTarget {
             },
             level,
         }
+    }
+}
+
+impl MoodTarget {
+    /// The full mapping (PLAN.md, 5.5): metrics drive the eye as the preset says,
+    /// the overall level sets stress and openness, and the eye looks towards
+    /// the panel of the worst metric.
+    pub fn from_snapshot(snap: &Snapshot, map: &ResolvedMapping, now: Instant) -> Self {
+        let norm = |src: MapSource| -> f32 {
+            let v = match src {
+                MapSource::Metric(m) => snap.value(m).map_or(0.0, |v| v / m.scale()),
+                MapSource::NetTotal => {
+                    let total = snap.value(MetricId::NetRx).unwrap_or(0.0)
+                        + snap.value(MetricId::NetTx).unwrap_or(0.0);
+                    (f64::from(total) / snap.net_scale_bps) as f32
+                }
+            };
+            v.clamp(0.0, 1.0)
+        };
+        let nervous = |src: MapSource| match src {
+            MapSource::Metric(m) => snap
+                .status
+                .get(&m)
+                .is_some_and(|s| s.anomalous || s.level >= Level::Alert),
+            MapSource::NetTotal => [MetricId::NetRx, MetricId::NetTx]
+                .iter()
+                .any(|m| snap.status.get(m).is_some_and(|s| s.anomalous)),
+        };
+        let level = snap.level;
+        let down = level == Level::Down;
+        let any_anomaly = snap.status.values().any(|s| s.anomalous);
+        let critical_for = snap
+            .level_since
+            .filter(|_| level >= Level::Critical)
+            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+
+        MoodTarget {
+            pupil: if down {
+                0.10
+            } else {
+                0.12 + 0.17 * norm(map.pupil)
+            },
+            pulse_hz: 0.55 + 1.5 * norm(map.pulse),
+            redness: smoothstep(0.56, 0.92, norm(map.redness)),
+            spin_speed: if down {
+                0.0
+            } else {
+                0.25 + 5.0 * norm(map.iris_spin)
+            },
+            twitch: if nervous(map.twitch) { 1.0 } else { 0.0 },
+            tears: if critical_for >= TEARS_AFTER {
+                1.0
+            } else {
+                0.0
+            },
+            stress: match level {
+                Level::Calm if any_anomaly => 0.25,
+                Level::Calm | Level::Down => 0.0,
+                Level::Alert => 0.5,
+                Level::Critical => 1.0,
+            },
+            openness: match level {
+                Level::Down => 0.0,
+                Level::Critical => 1.12,
+                _ => 1.0,
+            },
+            heat: smoothstep(0.65, 0.90, norm(map.heat)),
+            gaze: match snap.worst {
+                Some(metric) if level >= Level::Alert => {
+                    let (x, y) = gaze_towards(metric);
+                    Gaze::At { x, y }
+                }
+                _ => Gaze::Wander,
+            },
+            level,
+        }
+    }
+}
+
+/// Where the panel of a metric is, seen from the eye (top right of the wide layout).
+pub fn gaze_towards(metric: MetricId) -> (f32, f32) {
+    match metric {
+        MetricId::CpuTotal | MetricId::CpuTemp => (-0.3, -0.05),
+        MetricId::GpuUtil | MetricId::GpuTemp | MetricId::GpuPower | MetricId::VramPct => {
+            (-0.3, 0.04)
+        }
+        MetricId::RamPct
+        | MetricId::SwapPct
+        | MetricId::SwapRate
+        | MetricId::DiskFullest
+        | MetricId::DiskRead
+        | MetricId::DiskWrite => (-0.3, 0.1),
+        MetricId::NetRx | MetricId::NetTx => (-0.3, 0.13),
+        MetricId::TopProcMem => (0.0, 0.14),
     }
 }
 
@@ -368,5 +469,74 @@ mod tests {
         let n = 10_000;
         let mean: f32 = (0..n).map(|_| rng.unit()).sum::<f32>() / n as f32;
         assert!((mean - 0.5).abs() < 0.02, "{mean}");
+    }
+
+    mod mapping {
+        use super::super::*;
+        use crate::preset::Preset;
+        use crate::reading::{Reading, SensorReading, SourceId, SourceMsg, SystemReading};
+        use crate::state::StateEngine;
+
+        fn engine() -> StateEngine {
+            let mut e = StateEngine::new(100, &Preset::default_preset());
+            e.register(SourceId::System, Duration::from_secs(1));
+            e.register(SourceId::Sensors, Duration::from_secs(1));
+            e
+        }
+
+        fn system(cpu: f32, ram: u64) -> Reading {
+            Reading::System(SystemReading {
+                cpu_pct: cpu,
+                ram_total: 100,
+                ram_used: ram,
+                ..SystemReading::default()
+            })
+        }
+
+        #[test]
+        fn calm_machine() {
+            let mut e = engine();
+            let t = Instant::now();
+            e.on_msg(SourceMsg::Sample {
+                source: SourceId::System,
+                at: t,
+                reading: system(10.0, 40),
+            });
+            let map = Preset::default_preset().resolved_mapping().unwrap();
+            let m = MoodTarget::from_snapshot(&e.snapshot(t), &map, t);
+            assert_eq!(m.gaze, Gaze::Wander);
+            assert_eq!(m.redness, 0.0);
+            assert!((m.pupil - 0.137).abs() < 0.01);
+            assert_eq!(m.tears, 0.0);
+        }
+
+        #[test]
+        fn overheating_cpu_looks_at_the_cpu_panel_and_cries_later() {
+            let mut e = engine();
+            let t0 = Instant::now();
+            for i in 0..25 {
+                let s = SensorReading {
+                    cpu_temp: Some(99.0),
+                    ..SensorReading::default()
+                };
+                let at = t0 + Duration::from_secs(i);
+                e.on_msg(SourceMsg::Sample {
+                    source: SourceId::Sensors,
+                    at,
+                    reading: Reading::Sensors(s),
+                });
+            }
+            let map = Preset::default_preset().resolved_mapping().unwrap();
+            let snap = e.snapshot(t0);
+            let now = t0 + Duration::from_secs(25);
+            let m = MoodTarget::from_snapshot(&snap, &map, now);
+            assert_eq!(m.level, Level::Critical);
+            assert_eq!(m.gaze, Gaze::At { x: -0.3, y: -0.05 });
+            assert_eq!(m.twitch, 1.0, "cpu_temp drives twitching");
+            assert_eq!(m.stress, 1.0);
+            assert_eq!(m.tears, 0.0, "critical only 5 s ago");
+            let later = MoodTarget::from_snapshot(&snap, &map, now + Duration::from_secs(10));
+            assert_eq!(later.tears, 1.0);
+        }
     }
 }

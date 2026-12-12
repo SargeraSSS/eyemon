@@ -310,7 +310,15 @@ fn level_event(metric: MetricId, from: Level, to: Level, shown: f32, rule: &Reso
             rule.hold_s
         )
     } else {
-        format!("{shown:.1}{unit} → {to}")
+        let bound = if from == Level::Critical {
+            rule.warn
+        } else {
+            rule.clear
+        };
+        format!(
+            "{shown:.1}{unit} < {bound}{unit} for {}s → {to}",
+            rule.hold_s / 2.0
+        )
     };
     Event {
         at: SystemTime::now(),
