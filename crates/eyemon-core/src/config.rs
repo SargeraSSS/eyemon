@@ -32,6 +32,8 @@ pub struct Config {
     pub sample_interval_ms: u64,
     /// How much history is kept in memory for sparklines.
     pub history_minutes: u32,
+    /// Desktop notifications. `false` starts muted; `n` still toggles them.
+    pub notifications: bool,
     pub log: LogConfig,
     pub gpu: GpuConfig,
 }
@@ -43,6 +45,7 @@ impl Default for Config {
             theme: ThemeChoice::Auto,
             sample_interval_ms: 1000,
             history_minutes: 15,
+            notifications: true,
             log: LogConfig::default(),
             gpu: GpuConfig::default(),
         }
