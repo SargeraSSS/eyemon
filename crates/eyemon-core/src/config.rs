@@ -42,6 +42,35 @@ pub struct Config {
     /// HTTP health checks (`[[check]]`).
     #[serde(rename = "check", skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckConfig>,
+    /// Machines with `eyemon-agent` (`[[agent]]`).
+    #[serde(rename = "agent", skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<AgentConfig>,
+}
+
+/// A machine running `eyemon-agent`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentConfig {
+    pub name: String,
+    /// `https://host:7300`; `http://` only through a tunnel to `--insecure`.
+    pub url: String,
+    /// The token `eyemon-agent init` printed.
+    pub token: String,
+    /// The agent's `cert.pem`, copied from it (`~` is your home).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca: Option<String>,
+    #[serde(default = "default_agent_interval")]
+    pub interval_s: u64,
+    /// How many of its busiest processes the agent sends.
+    #[serde(default = "default_agent_processes")]
+    pub processes: u32,
+}
+
+fn default_agent_interval() -> u64 {
+    2
+}
+fn default_agent_processes() -> u32 {
+    5
 }
 
 /// A remote machine scraped from its `node_exporter`.
@@ -107,6 +136,7 @@ impl Default for Config {
             gpu: GpuConfig::default(),
             hosts: Vec::new(),
             checks: Vec::new(),
+            agents: Vec::new(),
         }
     }
 }
@@ -321,6 +351,41 @@ impl Config {
                 "must be between 1 and 60",
             )?;
         }
+        for a in &self.agents {
+            check(!a.name.trim().is_empty(), "agent.name", "must not be empty")?;
+            check(
+                names.insert(a.name.as_str()),
+                "agent.name",
+                &format!("`{}` is used twice", a.name),
+            )?;
+            check(
+                a.url.starts_with("http://") || a.url.starts_with("https://"),
+                "agent.url",
+                &format!(
+                    "`{}` must start with https:// (or http:// through a tunnel)",
+                    a.url
+                ),
+            )?;
+            check(
+                !a.url.starts_with("https://") || a.ca.is_some(),
+                "agent.ca",
+                &format!(
+                    "`{}` uses https and needs `ca`, the agent's cert.pem",
+                    a.name
+                ),
+            )?;
+            check(
+                a.token.trim().len() >= 16,
+                "agent.token",
+                &format!("the token of `{}` is too short", a.name),
+            )?;
+            check(
+                (1..=3600).contains(&a.interval_s),
+                "agent.interval_s",
+                "must be between 1 and 3600",
+            )?;
+            check(a.processes <= 50, "agent.processes", "must be at most 50")?;
+        }
         Ok(())
     }
 
@@ -377,6 +442,14 @@ mod tests {
                 "check.name",
             ),
             ("[[check]]\nname = \"a\"\nurl = \"ftp://a\"\n", "check.url"),
+            (
+                "[[agent]]\nname = \"a\"\nurl = \"https://a:7300\"\ntoken = \"0123456789abcdef\"\n",
+                "agent.ca",
+            ),
+            (
+                "[[agent]]\nname = \"a\"\nurl = \"http://127.0.0.1:7300\"\ntoken = \"short\"\n",
+                "agent.token",
+            ),
         ] {
             match Config::from_toml_str(text) {
                 Err(ConfigError::Invalid { key: k, .. }) => assert_eq!(k, key, "{text}"),

@@ -471,6 +471,20 @@ fn spawn_state(
                 remote::spawn_host(i, h.clone(), tx.clone())
                     .with_context(|| format!("cannot start host {}", h.name))?;
             }
+            for a in &config.agents {
+                let interval = Duration::from_secs(a.interval_s);
+                let i = engine.add_target(Target::host(&a.name, interval, &p));
+                let ca = match &a.ca {
+                    None => Ok(None),
+                    Some(path) => {
+                        let path = expand_home(path);
+                        std::fs::read_to_string(&path)
+                            .map(Some)
+                            .map_err(|e| format!("cannot read {}: {e}", path.display()))
+                    }
+                };
+                eyemon_sources::agent::spawn_agent(i, a.clone(), ca, tx.clone());
+            }
             for c in &config.checks {
                 let interval = Duration::from_secs(c.interval_s);
                 let i = engine.add_target(Target::check(&c.name, interval, c.slow_ms, &p));
@@ -657,6 +671,14 @@ fn home_relative(path: &std::path::Path) -> String {
             Err(_) => path.display().to_string(),
         },
         None => path.display().to_string(),
+    }
+}
+
+/// `~/x` → `$HOME/x`.
+fn expand_home(path: &str) -> std::path::PathBuf {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
+        _ => std::path::PathBuf::from(path),
     }
 }
 

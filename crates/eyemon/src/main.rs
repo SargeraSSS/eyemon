@@ -80,6 +80,8 @@ enum ConfigOrigin {
 }
 
 fn main() -> ExitCode {
+    // HTTPS checks and agents share one TLS crypto provider.
+    eyemon_sources::remote::install_crypto();
     match run(Cli::parse()) {
         Ok(code) => code,
         Err(err) => {

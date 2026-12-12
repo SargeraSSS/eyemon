@@ -530,8 +530,16 @@ fn target_summary(t: &TargetStatus) -> String {
             } else {
                 String::new()
             };
+            // The agent also says who is busiest; node_exporter cannot.
+            let top = h
+                .processes
+                .iter()
+                .max_by(|a, b| a.cpu_pct.total_cmp(&b.cpu_pct))
+                .filter(|p| p.cpu_pct >= 1.0)
+                .map(|p| format!(" · top {} {:.0}%", p.name, p.cpu_pct))
+                .unwrap_or_default();
             format!(
-                "{cpu}ram {:.0}%{disk} · ↓{} ↑{} · up {}",
+                "{cpu}ram {:.0}%{disk}{top} · ↓{} ↑{} · up {}",
                 s.ram_pct(),
                 rate(s.net_rx_bps),
                 rate(s.net_tx_bps),

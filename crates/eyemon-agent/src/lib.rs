@@ -209,6 +209,8 @@ struct Service {
     clients: Arc<AtomicUsize>,
     hostname: String,
     default_interval: Duration,
+    /// Becomes true on shutdown: streams end, so the server can stop.
+    stopping: watch::Receiver<bool>,
 }
 
 type ReportStream = Pin<Box<dyn Stream<Item = Result<Report, Status>> + Send>>;
@@ -233,6 +235,7 @@ impl Agent for Service {
         };
         let top = (req.top_processes as usize).min(MAX_TOP);
         let mut latest = self.latest.clone();
+        let mut stopping = self.stopping.clone();
         let hostname = self.hostname.clone();
         let (tx, rx) = mpsc::channel(4);
         tokio::spawn(async move {
@@ -240,7 +243,10 @@ impl Agent for Service {
             let mut tick = tokio::time::interval(interval);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                tick.tick().await;
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = stopping.wait_for(|s| *s) => break,
+                }
                 // The first measurement comes a moment after the first client.
                 let measure = loop {
                     if let Some(m) = latest.borrow_and_update().clone() {
@@ -309,7 +315,15 @@ pub async fn serve(
     let clients = Arc::new(AtomicUsize::new(0));
     let (tx, rx) = watch::channel(None);
     spawn_sampler(opts.default_interval.max(MIN_INTERVAL), clients.clone(), tx)?;
+    // Streams never end on their own; on shutdown they are told to, or the
+    // graceful stop would wait for them forever.
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let shutdown = async move {
+        shutdown.await;
+        let _ = stop_tx.send(true);
+    };
     let service = Service {
+        stopping: stop_rx,
         latest: rx,
         clients,
         hostname: hostname(),
@@ -461,6 +475,36 @@ mod tests {
             reason.contains("TLS") || reason.contains("certificate"),
             "{reason}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stops_promptly_with_a_client_connected() {
+        let dir = tempfile::tempdir().unwrap();
+        let created = init(dir.path(), false).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let opts = ServeOptions {
+            dir: dir.path().to_owned(),
+            insecure: true,
+            default_interval: Duration::from_secs(1),
+        };
+        let server = tokio::spawn(serve(listener, opts, async {
+            let _ = stopped.await;
+        }));
+        let mut client = connect(&url, None, &created.token).await.unwrap();
+        let mut stream = client
+            .subscribe(SubscribeRequest::default())
+            .await
+            .unwrap()
+            .into_inner();
+        stream.message().await.unwrap().unwrap();
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("the server stops within 5 s")
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]

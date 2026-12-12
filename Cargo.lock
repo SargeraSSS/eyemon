@@ -892,6 +892,7 @@ name = "eyemon-sources"
 version = "0.1.0"
 dependencies = [
  "eyemon-core",
+ "eyemon-proto",
  "nvml-wrapper",
  "rustls",
  "sysinfo",
