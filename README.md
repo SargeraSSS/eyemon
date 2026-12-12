@@ -10,7 +10,9 @@ before you read a single number.
 | --- | --- |
 | ![CPU at 99 °C, critical](assets/critical.png) | ![The eye on the whole screen](assets/eye-full.png) |
 
-![Network storm on the Tokyo Night theme](assets/theme-tokyo-night.png)
+| A remote check is down: the eye closes | Network storm on the Tokyo Night theme |
+| --- | --- |
+| ![The api check is down](assets/remote-down.png) | ![Network storm on the Tokyo Night theme](assets/theme-tokyo-night.png) |
 
 All screenshots come from `eyemon --simulate`, so the host, the numbers and the
 processes are made up.
