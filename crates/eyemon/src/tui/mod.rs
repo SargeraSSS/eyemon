@@ -48,6 +48,14 @@ pub fn render(buf: &mut Buffer, area: Rect, state: &mut State) {
         area,
         buf,
     );
+    if state.wallpaper {
+        if state.ui.zen {
+            zen::draw(buf, area, state);
+        } else {
+            draw_eye(buf, area, state, false);
+        }
+        return;
+    }
     let [header, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
@@ -498,6 +506,7 @@ mod tests {
             notify: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             eco: false,
             game: false,
+            wallpaper: false,
             generation: 0,
             files: vec![("config", "~/.config/eyemon/config.toml".into())],
             history_file: None,
@@ -709,6 +718,23 @@ mod tests {
         for (w, h) in [(20, 5), (60, 10), (200, 55)] {
             screen(w, h, &mut state);
         }
+    }
+
+    #[test]
+    fn wallpaper_is_only_the_eye() {
+        let mut state = fixture();
+        state.wallpaper = true;
+        state.ui.eye_mode = EyeMode::Full;
+        let text = screen(120, 40, &mut state);
+        assert!(!text.contains("eyemon testbox"), "no header: {text}");
+        assert!(!text.contains("q quit"), "no footer: {text}");
+        assert!(
+            text.chars().filter(|c| *c == '@').count() > 20,
+            "the eye: {text}"
+        );
+        state.ui.zen = true;
+        let text = screen(120, 40, &mut state);
+        assert!(!text.contains("zen ·"), "no caption: {text}");
     }
 
     #[test]

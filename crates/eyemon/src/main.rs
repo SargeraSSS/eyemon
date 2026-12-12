@@ -52,6 +52,15 @@ struct Cli {
     #[arg(long)]
     no_notify: bool,
 
+    /// Only the eye, for a window behind the desktop (hyprwinwrap); no
+    /// notifications or history, the main instance does those.
+    #[arg(long)]
+    wallpaper: bool,
+
+    /// Start in zen mode: the eye follows the music.
+    #[arg(long)]
+    zen: bool,
+
     /// Draw the eye with half blocks: twice the vertical resolution, no ASCII look.
     #[arg(long)]
     half_blocks: bool,
@@ -170,6 +179,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 no_notify: cli.no_notify,
                 half_blocks: cli.half_blocks,
                 simulate: cli.simulate,
+                wallpaper: cli.wallpaper,
+                zen: cli.zen,
             };
             app::run(config, &paths, opts)?;
             Ok(ExitCode::SUCCESS)

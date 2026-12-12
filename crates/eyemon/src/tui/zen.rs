@@ -149,12 +149,15 @@ pub fn draw(buf: &mut Buffer, area: Rect, state: &mut State) {
         None if scene.source.is_empty() => " zen · listening…".to_owned(),
         None => format!(" zen · {}", scene.source),
     };
-    buf.set_line(
-        caption.x,
-        caption.y,
-        &Line::styled(text, fg(theme.muted)),
-        caption.width,
-    );
+    // A wallpaper is only the picture.
+    if !state.wallpaper {
+        buf.set_line(
+            caption.x,
+            caption.y,
+            &Line::styled(text, fg(theme.muted)),
+            caption.width,
+        );
+    }
 
     let n = scene.spectrum.len().max(1);
     for c in 0..bars.width {

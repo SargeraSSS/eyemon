@@ -325,6 +325,35 @@ A level drops back once the value stays below the clear bound for half of
 `hold_s`; critical drops to alert below `warn`. Switching presets re-evaluates
 all levels under the new thresholds.
 
+## Live wallpaper
+
+`eyemon --wallpaper` draws only the eye, with no header, panels or keys bar, and
+sends no notifications and writes no history (your main eyemon does those).
+Add `--zen` and the wallpaper follows the music.
+
+To put it behind your windows on Hyprland, use the
+[hyprwinwrap](https://github.com/hyprwm/hyprland-plugins/tree/main/hyprwinwrap)
+plugin:
+
+```sh
+hyprpm add https://github.com/hyprwm/hyprland-plugins
+hyprpm enable hyprwinwrap
+```
+
+then point it at eyemon's wallpaper window (hyprlang config):
+
+```ini
+plugin {
+    hyprwinwrap {
+        class = org.eyemon.wallpaper
+    }
+}
+```
+
+and start it with [`contrib/eyemon-wallpaper`](contrib/eyemon-wallpaper)
+(`eyemon-wallpaper --zen` for the music), e.g. from your autostart. A
+transparent terminal background makes it look best.
+
 ## Autostart on the second screen
 
 eyemon is a terminal program; the window manager decides where it goes. This is

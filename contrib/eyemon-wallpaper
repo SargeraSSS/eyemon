@@ -1,0 +1,23 @@
+#!/bin/bash
+# Start eyemon as a live wallpaper: a terminal window with only the eye, which
+# the hyprwinwrap plugin keeps behind every other window.
+#
+#   eyemon-wallpaper [--zen] [other eyemon flags]
+#
+# Needs Hyprland with hyprwinwrap set to the class below (see the README).
+# Does nothing if the wallpaper is already running.
+
+set -euo pipefail
+
+CLASS=org.eyemon.wallpaper
+
+if hyprctl clients -j | jq -e --arg c "$CLASS" 'any(.[]; .class == $c)' >/dev/null; then
+  exit 0
+fi
+
+if command -v omarchy-launch-tui >/dev/null; then
+  omarchy-launch-tui --app-id="$CLASS" eyemon --wallpaper "$@" >/dev/null 2>&1 &
+  disown
+else
+  setsid -f "${TERMINAL:-foot}" --app-id="$CLASS" -e eyemon --wallpaper "$@" >/dev/null 2>&1
+fi
