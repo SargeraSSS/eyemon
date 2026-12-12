@@ -140,7 +140,9 @@ pub fn draw(buf: &mut Buffer, area: Rect, state: &mut State) {
         t: state.t,
         half_blocks: state.half_blocks,
     };
+    let spot = super::eye_spot(eye_area, state.aspect);
     eye::render(buf, eye_area, state.shader.as_mut(), &view);
+    state.eye_spot = Some(spot);
 
     let theme = &state.theme;
     let scene = &state.zen;

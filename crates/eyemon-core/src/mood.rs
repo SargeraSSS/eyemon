@@ -308,8 +308,10 @@ impl Mood {
                 (0.06 * (t * 0.31).sin()) as f32,
             ),
         };
-        ease(&mut self.gaze_x, tx, k(4.0));
-        ease(&mut self.gaze_y, ty, k(4.0));
+        // With calm motion, a gaze the user causes (the cursor) moves gently.
+        let gaze_rate = if motion.calm { 2.0 } else { 4.0 };
+        ease(&mut self.gaze_x, tx, k(gaze_rate));
+        ease(&mut self.gaze_y, ty, k(gaze_rate));
 
         if self.twitch > 0.3 && t > self.sac_at && !motion.calm {
             self.sac_x = (self.rng.unit() - 0.5) * 0.2;

@@ -242,6 +242,10 @@ pub struct State {
     pub game: bool,
     /// Only the eye: no header, footer or panels.
     pub wallpaper: bool,
+    /// Follows the mouse cursor (Hyprland, `eye.follow_cursor`).
+    pub cursor: Option<crate::cursor::Tracker>,
+    /// Where the last frame drew the eye; `None` when it was not drawn.
+    pub eye_spot: Option<crate::cursor::EyeSpot>,
     /// Bumped on every change that is not in the snapshot (keys, reloads,
     /// resizes): with the eye hidden, frames are drawn only when something changed.
     pub generation: u64,
@@ -401,6 +405,12 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
             ..Ui::default()
         },
         wallpaper: opts.wallpaper,
+        cursor: if config.eye.follow_cursor {
+            crate::cursor::Tracker::spawn()
+        } else {
+            None
+        },
+        eye_spot: None,
         aspect: cell_aspect(),
         half_blocks,
         t: 0.0,
@@ -445,6 +455,15 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                     state.generation += 1;
                 }
                 let target = MoodTarget::from_snapshot(&state.snap, &state.mapping, now);
+                // The cursor is read only while the eye is on screen and
+                // nothing is fullscreen; it never wins over an alert.
+                let look = state.cursor.as_ref().and_then(|c| {
+                    let eye_shown = state.ui.eye_mode != EyeMode::Hidden
+                        || state.ui.zen
+                        || state.wallpaper;
+                    c.active.store(eye_shown && !state.game, Ordering::Relaxed);
+                    c.look(state.eye_spot.as_ref()?, now)
+                });
                 if state.ui.zen {
                     // Listen only while zen is open.
                     if state.zen_audio && state.audio.is_none() {
@@ -460,11 +479,15 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                     if !state.zen_audio {
                         state.zen.silent_reason = Some("zen.audio = false".into());
                     }
-                    let zen = state.zen.target(&target, state.t);
+                    let mut zen = state.zen.target(&target, state.t);
+                    let noticed = look_at_cursor(&mut zen, look);
                     state.mood.step(&zen, dt, state.t, motion);
-                    state.zen.after_step(&mut state.mood, &target, dt);
+                    let scale = if noticed { crate::cursor::NOTICED_PUPIL } else { 1.0 };
+                    state.zen.after_step(&mut state.mood, &target, dt, scale);
                 } else {
                     state.audio = None;
+                    let mut target = target;
+                    look_at_cursor(&mut target, look);
                     state.mood.step(&target, dt, state.t, motion);
                 }
                 // With the eye hidden, nothing moves between snapshots and clock ticks.
@@ -785,6 +808,20 @@ enum Flow {
     ToggleNotify,
 }
 
+/// Turns a calm eye towards the cursor; returns whether the cursor is over it.
+fn look_at_cursor(target: &mut MoodTarget, look: Option<crate::cursor::Look>) -> bool {
+    match look {
+        Some(l) if target.level < eyemon_core::model::Level::Alert => {
+            target.gaze = eyemon_core::mood::Gaze::At { x: l.x, y: l.y };
+            if l.over {
+                target.pupil *= crate::cursor::NOTICED_PUPIL;
+            }
+            l.over
+        }
+        _ => false,
+    }
+}
+
 fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
     if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
         return Flow::Quit;
@@ -950,6 +987,32 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn the_cursor_moves_a_calm_eye_but_never_an_alarmed_one() {
+        use crate::cursor::{Look, NOTICED_PUPIL};
+        use eyemon_core::model::Level;
+        use eyemon_core::mood::Gaze;
+        let look = Some(Look {
+            x: 0.3,
+            y: -0.1,
+            over: true,
+        });
+        let mut calm = MoodTarget::default();
+        let pupil = calm.pupil;
+        assert!(look_at_cursor(&mut calm, look));
+        assert_eq!(calm.gaze, Gaze::At { x: 0.3, y: -0.1 });
+        assert_eq!(calm.pupil, pupil * NOTICED_PUPIL);
+
+        let alert = MoodTarget::from_basics(0.9, 0.5, 0.0, Level::Critical);
+        let mut t = alert;
+        assert!(!look_at_cursor(&mut t, look));
+        assert_eq!(t, alert);
+        // No recent movement: nothing changes.
+        let mut calm = MoodTarget::default();
+        assert!(!look_at_cursor(&mut calm, None));
+        assert_eq!(calm, MoodTarget::default());
     }
 
     #[test]

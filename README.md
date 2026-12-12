@@ -41,6 +41,9 @@ processes are made up.
   per minute (mean and max) in SQLite for 30 days, with every event. `h` opens
   it in the monitor; `eyemon history --at "yesterday 03:00"` answers what
   happened at night.
+- **It looks at you.** On Hyprland the calm eye follows the mouse cursor across
+  monitors while it moves, and narrows its pupil when the cursor is right over
+  it. An alert still wins: then it looks at the panel in trouble.
 - **Zen.** `z` puts the eye to sleep under an aurora that follows whatever the
   system plays: bass opens the eye and widens the pupil, beats send ripples,
   mids light the aurora, highs the stars. A real alert still shows through.
@@ -133,6 +136,9 @@ level = "info"             # technical log: error, warn, info, debug, trace
 
 [gpu]
 wake_dgpu = false          # poll a sleeping discrete GPU anyway
+
+[eye]
+follow_cursor = true       # Hyprland: the calm eye looks at the moving cursor
 
 [zen]
 audio = true               # listen to the system output while zen is open
