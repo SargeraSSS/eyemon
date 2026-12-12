@@ -36,6 +36,7 @@ pub struct Config {
     pub notifications: bool,
     pub log: LogConfig,
     pub gpu: GpuConfig,
+    pub history: HistoryConfig,
     /// Remote machines with `node_exporter` (`[[host]]`).
     #[serde(rename = "host", skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<HostConfig>,
@@ -71,6 +72,24 @@ fn default_agent_interval() -> u64 {
 }
 fn default_agent_processes() -> u32 {
     5
+}
+
+/// Long-term history in SQLite: one point per metric per minute, and every event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HistoryConfig {
+    pub enabled: bool,
+    /// Older data is deleted.
+    pub days: u32,
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            days: 30,
+        }
+    }
 }
 
 /// A remote machine scraped from its `node_exporter`.
@@ -134,6 +153,7 @@ impl Default for Config {
             notifications: true,
             log: LogConfig::default(),
             gpu: GpuConfig::default(),
+            history: HistoryConfig::default(),
             hosts: Vec::new(),
             checks: Vec::new(),
             agents: Vec::new(),
@@ -308,6 +328,11 @@ impl Config {
             self.log.max_total_mb >= 1,
             "log.max_total_mb",
             "must be at least 1",
+        )?;
+        check(
+            (1..=3650).contains(&self.history.days),
+            "history.days",
+            "must be between 1 and 3650",
         )?;
         let mut names = std::collections::HashSet::new();
         for h in &self.hosts {

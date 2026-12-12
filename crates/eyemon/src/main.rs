@@ -1,5 +1,7 @@
 mod app;
 mod eye;
+mod history;
+mod history_report;
 mod journal;
 mod logs;
 mod notifier;
@@ -70,6 +72,15 @@ enum Command {
     Paths,
     /// Validate the config and exit.
     CheckConfig,
+    /// What happened around a moment: metrics and events from the history.
+    History {
+        /// The moment: now, -3h, 03:00, "yesterday 03:00", "2026-12-11 03:00".
+        #[arg(long, default_value = "now")]
+        at: String,
+        /// How much time around it, e.g. 30m, 2h, 1d.
+        #[arg(long, default_value = "1h")]
+        span: String,
+    },
 }
 
 /// Where the effective config came from.
@@ -123,6 +134,28 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Ok(ExitCode::FAILURE)
             }
         },
+        Some(Command::History { at, span }) => {
+            let now = chrono::Local::now();
+            let at = history_report::parse_at(at, now)?;
+            let span = history_report::parse_span(span)?;
+            // The window ends at `at` when that is now, otherwise it is around `at`.
+            let (from, to) = if (now - at).num_seconds().abs() < 60 {
+                (now - span, now)
+            } else {
+                (at - span / 2, at + span / 2)
+            };
+            let file = paths.state_dir.join(history::FILE);
+            if !file.exists() {
+                println!("no history yet: {} does not exist", file.display());
+                return Ok(ExitCode::SUCCESS);
+            }
+            let store = history::Store::open(&file)?;
+            let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_else(|_| "this machine".to_owned());
+            print!("{}", history_report::render(&store, from, to, &host)?);
+            Ok(ExitCode::SUCCESS)
+        }
         None => {
             let (config, _) = load_config(&config_path, explicit)?;
             let config = apply_overrides(config, &cli);

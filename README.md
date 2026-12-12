@@ -42,7 +42,7 @@ Linux only for now.
 
 ## Install
 
-Rust 1.85 or newer, and the D-Bus library for notifications (`dbus` on Arch,
+Rust 1.89 or newer, and the D-Bus library for notifications (`dbus` on Arch,
 `libdbus-1-dev` on Debian and Ubuntu).
 
 ```sh
@@ -161,7 +161,7 @@ numbers over gRPC: no tunnel, TLS with its own certificate, a token, and the
 busiest processes too. It measures only while eyemon is connected; with eyemon
 watching it takes about 1 % of a core and 10 MB of RAM.
 
-On the server (Linux, Rust 1.85+):
+On the server (Linux, Rust 1.89+):
 
 ```sh
 cargo install --git https://github.com/SargeraSSS/eyemon eyemon-agent
