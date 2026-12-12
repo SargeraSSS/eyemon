@@ -129,10 +129,20 @@ pub fn gpu(buf: &mut Buffer, area: Rect, state: &State) {
         Some(GpuReading::Active(s)) => s,
         other => {
             let text = match other {
-                Some(GpuReading::Asleep) => "asleep · not polled, to keep it asleep",
-                Some(GpuReading::Idle) => "idle · not polled for a while, so it can fall asleep",
-                _ => "",
+                Some(GpuReading::Asleep) => "asleep · not polled, to keep it asleep".to_owned(),
+                Some(GpuReading::Idle) => {
+                    "idle · not polled for a while, so it can fall asleep".to_owned()
+                }
+                _ => match state.snap.health(SourceId::Gpu) {
+                    Health::Starting => "waiting for the first sample…".to_owned(),
+                    Health::Unavailable { reason } => {
+                        format!("no data: {reason} (only NVIDIA GPUs are supported for now)")
+                    }
+                    Health::Failing { error } => format!("NVML error: {error}"),
+                    _ => "no data".to_owned(),
+                },
             };
+            let note = note.filter(|_| other.is_some());
             let inner = render_panel(buf, area, panel(theme, "gpu", note, true));
             buf.set_line(
                 inner.x,

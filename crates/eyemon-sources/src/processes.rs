@@ -1,6 +1,7 @@
 //! Process list via sysinfo.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use eyemon_core::reading::{ProcInfo, Reading, SourceId};
@@ -12,6 +13,8 @@ pub struct ProcessSource {
     sys: System,
     users: Users,
     interval: Duration,
+    /// While set (the UI is in eco mode), sample half as often.
+    slow: Option<Arc<AtomicBool>>,
 }
 
 impl ProcessSource {
@@ -25,7 +28,15 @@ impl ProcessSource {
             sys,
             users: Users::new_with_refreshed_list().map_err(fail)?,
             interval,
+            slow: None,
         })
+    }
+
+    /// Samples half as often while `flag` is set. Reading ~350 processes is the
+    /// most expensive thing eyemon does, and a busy machine needs it least.
+    pub fn slow_down_when(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.slow = Some(flag);
+        self
     }
 }
 
@@ -46,7 +57,10 @@ impl Source for ProcessSource {
     }
 
     fn interval(&self) -> Duration {
-        self.interval
+        match &self.slow {
+            Some(flag) if flag.load(Ordering::Relaxed) => self.interval * 2,
+            _ => self.interval,
+        }
     }
 
     fn sample(&mut self) -> Result<Reading, SourceError> {

@@ -8,6 +8,28 @@ mod proto;
 
 pub use proto::ProtoEye;
 
+/// Makes a fresh shader.
+pub type MakeShader = fn() -> Box<dyn EyeShader>;
+
+/// Every built-in shader, by the name presets use (`[eye] shader = "…"`).
+/// Register a new shader here.
+pub const SHADERS: &[(&str, MakeShader)] = &[("proto", || Box::new(ProtoEye::new()))];
+
+/// The shader called `name`, or the first one with a note if there is none.
+pub fn shader(name: &str) -> (Box<dyn EyeShader>, Option<String>) {
+    match SHADERS.iter().find(|(n, _)| *n == name) {
+        Some((_, make)) => (make(), None),
+        None => {
+            let known: Vec<&str> = SHADERS.iter().map(|(n, _)| *n).collect();
+            let note = format!(
+                "unknown eye shader `{name}` (known: {}), using proto",
+                known.join(", ")
+            );
+            ((SHADERS[0].1)(), Some(note))
+        }
+    }
+}
+
 use eyemon_core::color::{Color, Rgb};
 use eyemon_core::model::Level;
 use eyemon_core::mood::Mood;

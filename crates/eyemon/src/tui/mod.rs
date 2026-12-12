@@ -62,6 +62,97 @@ pub fn render(buf: &mut Buffer, area: Rect, state: &mut State) {
     } else {
         compact(buf, body, state);
     }
+    if state.ui.help {
+        draw_help(buf, body, state);
+    }
+}
+
+/// What drives the eye in the active preset, e.g. `pupil CPU · vessels RAM · iris net`.
+fn mapping_caption(state: &State, sep: &str, eq: &str) -> String {
+    use eyemon_core::preset::MapSource;
+    let name = |src: MapSource| match src {
+        MapSource::Metric(m) => m.label(),
+        MapSource::NetTotal => "net",
+    };
+    let m = &state.mapping;
+    [
+        ("pupil", m.pupil),
+        ("vessels", m.redness),
+        ("iris", m.iris_spin),
+    ]
+    .iter()
+    .map(|(part, src)| format!("{part}{eq}{}", name(*src)))
+    .collect::<Vec<_>>()
+    .join(sep)
+}
+
+/// Keys, presets and where files live, over the dashboard.
+fn draw_help(buf: &mut Buffer, area: Rect, state: &State) {
+    let theme = &state.theme;
+    let key = |k: &str, text: &str| {
+        Line::from(vec![
+            Span::styled(format!("  {k:<9}"), fg(theme.accent)),
+            Span::styled(text.to_owned(), fg(theme.fg)),
+        ])
+    };
+    let heading = |text: &str| Line::styled(text.to_owned(), fg(theme.muted));
+    let mut lines = vec![
+        heading("keys"),
+        key("q", "quit"),
+        key("e", "eye: normal → full screen → hidden"),
+        key("s", "sort processes by CPU / RAM"),
+        key("/", "filter processes (esc clears)"),
+        key("tab", "next panel (narrow terminals)"),
+        key("n", "mute / unmute desktop notifications"),
+        key("1-9", "switch preset"),
+        key("?", "this help (any key closes)"),
+        Line::raw(""),
+        heading("presets"),
+    ];
+    for p in &state.presets {
+        let active = if p.name == state.preset.name {
+            "  ← active"
+        } else {
+            ""
+        };
+        let k = p.key.map_or_else(|| "-".to_owned(), |k| k.to_string());
+        lines.push(key(&k, &format!("{}{active}", p.name)));
+    }
+    lines.push(Line::raw(""));
+    lines.push(heading("files"));
+    for (label, path) in &state.files {
+        lines.push(key(label, path));
+    }
+    lines.push(Line::raw(""));
+    lines.push(heading(
+        "the eye: pupil = cpu · red vessels = ram · iris spin = network",
+    ));
+    lines.push(heading(
+        "color = worst level · it looks at the panel that is in trouble",
+    ));
+
+    let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 4;
+    let height = lines.len() as u16 + 2;
+    let w = width.min(area.width);
+    let h = height.min(area.height);
+    let popup = Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    );
+    ratatui::widgets::Widget::render(ratatui::widgets::Clear, popup, buf);
+    let block =
+        panel(theme, "help", Some("eyemon".into()), false).style(Style::new().bg(to_tui(theme.bg)));
+    let inner = render_panel(buf, popup, block);
+    for (i, line) in lines.iter().enumerate().take(inner.height as usize) {
+        buf.set_line(
+            inner.x + 1,
+            inner.y + i as u16,
+            line,
+            inner.width.saturating_sub(1),
+        );
+    }
 }
 
 fn wide(buf: &mut Buffer, area: Rect, state: &mut State) {
@@ -140,7 +231,7 @@ fn draw_eye(buf: &mut Buffer, area: Rect, state: &mut State, framed: bool) {
         let block = panel(&state.theme, &title, Some(note), false);
         let inner = render_panel(buf, area, block);
         if inner.height > 2 {
-            let caption = "pupil cpu · vessels ram · iris net";
+            let caption = mapping_caption(state, " · ", " ");
             let line = Line::styled(caption, fg(state.theme.muted)).centered();
             buf.set_line(inner.x, inner.bottom() - 1, &line, inner.width);
             Rect {
@@ -224,6 +315,7 @@ fn draw_footer(buf: &mut Buffer, area: Rect, state: &State) {
         add("e", "eye");
         add("s", "sort");
         add("/", "filter");
+        add("?", "help");
         add("1-9", "preset");
         add(
             "n",
@@ -374,6 +466,7 @@ mod tests {
             notify: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             eco: false,
             generation: 0,
+            files: vec![("config", "~/.config/eyemon/config.toml".into())],
             theme: Theme::from_omarchy_toml("solitude", SOLITUDE).unwrap(),
             shader: Box::new(ProtoEye::new()),
             mood: Mood::new(1),
@@ -434,5 +527,35 @@ mod tests {
         for (w, h) in [(1, 1), (10, 3), (30, 8), (119, 12), (121, 9)] {
             screen(w, h, &mut fixture());
         }
+    }
+
+    #[test]
+    fn help_overlay() {
+        let mut state = fixture();
+        state.presets = eyemon_core::preset::BUILT_IN
+            .iter()
+            .map(|(n, _)| eyemon_core::preset::Preset::built_in(n).unwrap())
+            .collect();
+        state.ui.help = true;
+        insta::assert_snapshot!("help_120x40", screen(120, 40, &mut state));
+    }
+
+    /// The performance budget (PLAN.md, 10): a full 200×55 frame in < 4 ms.
+    /// Debug builds are ~10× slower, so they get a looser bound.
+    #[test]
+    fn frame_budget() {
+        let mut state = fixture();
+        let area = Rect::new(0, 0, 200, 55);
+        let mut buf = Buffer::empty(area);
+        let frames = 60;
+        let start = std::time::Instant::now();
+        for i in 0..frames {
+            state.t = f64::from(i) / 30.0;
+            render(&mut buf, area, &mut state);
+        }
+        let per_frame = start.elapsed() / frames;
+        let budget = if cfg!(debug_assertions) { 40 } else { 4 };
+        eprintln!("frame: {per_frame:?}");
+        assert!(per_frame.as_millis() < budget, "{per_frame:?} per frame");
     }
 }

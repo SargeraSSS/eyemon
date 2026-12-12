@@ -19,7 +19,7 @@ use futures_util::StreamExt;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::eye::{EyeShader, ProtoEye};
+use crate::eye::EyeShader;
 use crate::pace::Pace;
 use crate::paths::Paths;
 use crate::reload::Change;
@@ -108,6 +108,7 @@ pub struct Ui {
     pub filter: String,
     pub editing_filter: bool,
     pub detail: Detail,
+    pub help: bool,
 }
 
 /// Everything the UI draws from.
@@ -122,6 +123,8 @@ pub struct State {
     /// Bumped on every change that is not in the snapshot (keys, reloads,
     /// resizes): with the eye hidden, frames are drawn only when something changed.
     pub generation: u64,
+    /// Where files live, for the help screen.
+    pub files: Vec<(&'static str, String)>,
     pub theme: Theme,
     pub shader: Box<dyn EyeShader>,
     pub mood: Mood,
@@ -155,7 +158,7 @@ pub fn run(config: Config, paths: &Paths, opts: RunOptions) -> Result<()> {
 }
 
 async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()> {
-    let theme = crate::theme::load(paths, &config.theme);
+    let (theme, theme_note) = crate::theme::load(paths, &config.theme);
     tracing::info!(theme = %theme.name, truecolor = theme.rgb.is_some(), "theme loaded");
     let (preset, preset_note) = crate::presets::load(&paths.presets_dir, &config.preset);
     let mapping = preset
@@ -179,14 +182,22 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     .context("cannot start the notifier")?;
 
     let (preset_tx, preset_rx) = watch::channel(preset.clone());
-    let snapshots = spawn_state(&config, preset_rx, opts.simulate, events_tx.clone())?;
+    let eco_flag = Arc::new(AtomicBool::new(false));
+    let snapshots = spawn_state(
+        &config,
+        preset_rx,
+        opts.simulate,
+        eco_flag.clone(),
+        events_tx.clone(),
+    )?;
     spawn_daily_prune(paths.clone(), config.clone());
     let (reload_tx, mut reloads) = mpsc::channel(4);
     crate::reload::spawn(paths.clone(), config.theme.clone(), reload_tx);
     let note = |severity, text: String| {
         let _ = events_tx.send(SysEvent::note(severity, "eyemon", text));
     };
-    if let Some(text) = preset_note {
+    let (shader, shader_note) = crate::eye::shader(&preset.eye.shader);
+    for text in [preset_note, theme_note, shader_note].into_iter().flatten() {
         note(Severity::Warn, text);
     }
     let (presets, errors) = crate::presets::all(&paths.presets_dir);
@@ -207,8 +218,13 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
         notify: notify_on,
         eco: false,
         generation: 0,
+        files: vec![
+            ("config", home_relative(&paths.config_file)),
+            ("presets", home_relative(&paths.presets_dir)),
+            ("logs", home_relative(&paths.state_dir)),
+        ],
         theme,
-        shader: Box::new(ProtoEye::new()),
+        shader,
         mood: Mood::new(seed()),
         snap: snapshots.borrow().clone(),
         ui: Ui::default(),
@@ -243,6 +259,7 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                 if opts.fps.is_none() && pace.update(cpu, now) {
                     frames = frame_interval(pace.fps());
                     state.eco = pace.eco();
+                    eco_flag.store(state.eco, Ordering::Relaxed);
                     state.generation += 1;
                     tracing::info!(fps = pace.fps(), "frame rate changed");
                 }
@@ -257,8 +274,12 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
             }
             change = reloads.recv() => match change {
                 Some(Change::Theme) => {
-                    state.theme = crate::theme::load(paths, &config.theme);
-                    note(Severity::Info, format!("theme → {}", state.theme.name));
+                    let (theme, problem) = crate::theme::load(paths, &config.theme);
+                    state.theme = theme;
+                    match problem {
+                        Some(text) => note(Severity::Warn, text),
+                        None => note(Severity::Info, format!("theme → {}", state.theme.name)),
+                    }
                     state.generation += 1;
                 }
                 Some(Change::Presets) => {
@@ -357,6 +378,7 @@ fn spawn_state(
     config: &Config,
     mut preset: watch::Receiver<Preset>,
     simulate: Option<Scenario>,
+    eco: Arc<AtomicBool>,
     events: broadcast::Sender<SysEvent>,
 ) -> Result<watch::Receiver<Arc<Snapshot>>> {
     let base = Duration::from_millis(config.sample_interval_ms);
@@ -374,7 +396,9 @@ fn spawn_state(
         (
             SourceId::Processes,
             base * 2,
-            boxed(move || processes::ProcessSource::new(base * 2)),
+            boxed(move || {
+                processes::ProcessSource::new(base * 2).map(|s| s.slow_down_when(eco.clone()))
+            }),
         ),
         (
             SourceId::Sensors,
@@ -508,6 +532,15 @@ fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
     if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
         return Flow::Quit;
     }
+    if ui.help {
+        // Any key closes the help; `q` still quits.
+        ui.help = false;
+        return if key.code == KeyCode::Char('q') {
+            Flow::Quit
+        } else {
+            Flow::Continue
+        };
+    }
     if ui.editing_filter {
         match key.code {
             KeyCode::Esc => {
@@ -534,6 +567,7 @@ fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
         }
         KeyCode::Char('/') => ui.editing_filter = true,
         KeyCode::Char('n') => return Flow::ToggleNotify,
+        KeyCode::Char('?') | KeyCode::F(1) => ui.help = true,
         KeyCode::Char(c @ '1'..='9') => return Flow::Preset(c as u8 - b'0'),
         KeyCode::Esc => ui.filter.clear(),
         KeyCode::Tab => ui.detail = ui.detail.step(true),
@@ -569,6 +603,17 @@ fn cell_aspect() -> f32 {
             (cell_h / cell_w).clamp(1.0, 3.5)
         }
         _ => DEFAULT_ASPECT,
+    }
+}
+
+/// `/home/me/x` → `~/x`, for display.
+fn home_relative(path: &std::path::Path) -> String {
+    match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        Some(home) => match path.strip_prefix(&home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => path.display().to_string(),
+        },
+        None => path.display().to_string(),
     }
 }
 
@@ -619,6 +664,18 @@ mod tests {
         handle_key(&mut ui, key(KeyCode::BackTab));
         handle_key(&mut ui, key(KeyCode::BackTab));
         assert_eq!(ui.detail, Detail::Events);
+        assert_eq!(handle_key(&mut ui, key(KeyCode::Char('q'))), Flow::Quit);
+    }
+
+    #[test]
+    fn help_opens_and_any_key_closes_it() {
+        let mut ui = Ui::default();
+        handle_key(&mut ui, key(KeyCode::Char('?')));
+        assert!(ui.help);
+        assert_eq!(handle_key(&mut ui, key(KeyCode::Char('s'))), Flow::Continue);
+        assert!(!ui.help);
+        assert_eq!(ui.sort, ProcSort::Cpu, "the closing key does nothing else");
+        handle_key(&mut ui, key(KeyCode::Char('?')));
         assert_eq!(handle_key(&mut ui, key(KeyCode::Char('q'))), Flow::Quit);
     }
 }

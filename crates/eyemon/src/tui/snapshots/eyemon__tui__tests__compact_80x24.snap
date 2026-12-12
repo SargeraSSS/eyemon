@@ -9,7 +9,7 @@ expression: "screen(80, 24, &mut fixture())"
 │                              :  @::--@@+:::@  :                              │
 │                              .:  ++++**++++  :.                              │
 │                                 .::  ++  ::.                                 │
-│pupil cpu · vessels ram · iris net                                            │
+│pupil CPU · vessels RAM · iris net                                            │
 ╰──────────────────────────────────────────────────────────────────────────────╯
  CPU  ▄▅▅▅▆▆▆▆▇▇▇▆▆▆▆▅▅▄▄▄▃▃▃▂▂▂▃▃▃▃▄▄▄▅▅▆▆▆▆▇▇▇▆▆▆▆▅▅▄▄▄▃▃▃▃▂▂▂        21% 88°C
  GPU  ▃▄▄▄▅▅▆▆▆▆▆▆▅▅▅▄▄▃▃▂▂▂▁▁▁▁▁▁▂▂▂▃▃▄▄▅▅▅▆▆▆▆▆▅▅▅▄▄▃▃▂▂▂▁▁▁▁▁         1% 71°C
@@ -25,4 +25,4 @@ expression: "screen(80, 24, &mut fixture())"
 │                                                                              │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- q quit   e eye   s sort   / filter   1-9 preset   n mute   tab panel
+ q quit   e eye   s sort   / filter   ? help   1-9 preset   n mute   tab panel
