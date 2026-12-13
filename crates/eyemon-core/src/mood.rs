@@ -6,7 +6,8 @@
 use std::time::{Duration, Instant};
 
 use crate::model::{Level, MetricId};
-use crate::preset::{MapSource, ResolvedMapping};
+use crate::preset::ResolvedMapping;
+use crate::signals::{Focus, Signals};
 use crate::state::Snapshot;
 
 /// Tears start after the system has been critical for this long.
@@ -97,55 +98,31 @@ impl MoodTarget {
     /// the overall level sets stress and openness, and the eye looks towards
     /// the panel of the worst metric.
     pub fn from_snapshot(snap: &Snapshot, map: &ResolvedMapping, now: Instant) -> Self {
-        let norm = |src: MapSource| -> f32 {
-            let v = match src {
-                MapSource::Metric(m) => snap.value(m).map_or(0.0, |v| v / m.scale()),
-                MapSource::NetTotal => {
-                    let total = snap.value(MetricId::NetRx).unwrap_or(0.0)
-                        + snap.value(MetricId::NetTx).unwrap_or(0.0);
-                    (f64::from(total) / snap.net_scale_bps) as f32
-                }
-            };
-            v.clamp(0.0, 1.0)
-        };
-        let nervous = |src: MapSource| match src {
-            MapSource::Metric(m) => snap
-                .status
-                .get(&m)
-                .is_some_and(|s| s.anomalous || s.level >= Level::Alert),
-            MapSource::NetTotal => [MetricId::NetRx, MetricId::NetTx]
-                .iter()
-                .any(|m| snap.status.get(m).is_some_and(|s| s.anomalous)),
-        };
-        let level = snap.level;
-        let down = level == Level::Down;
-        let any_anomaly = snap.status.values().any(|s| s.anomalous);
-        let critical_for = snap
-            .level_since
-            .filter(|_| level >= Level::Critical)
-            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        Self::from_signals(&Signals::from_snapshot(snap, map, now))
+    }
 
+    /// The eye's reading of the signals: load is the pupil and the pulse,
+    /// memory the red vessels, flow the iris, jitter the twitching.
+    pub fn from_signals(s: &Signals) -> Self {
+        let level = s.level;
+        let down = level == Level::Down;
         MoodTarget {
             pupil: if down {
                 0.10
             } else {
-                0.12 + 0.17 * norm(map.pupil)
+                0.12 + 0.17 * s.load.value
             },
-            pulse_hz: 0.55 + 1.5 * norm(map.pulse),
-            redness: smoothstep(0.56, 0.92, norm(map.redness)),
-            spin_speed: if down {
-                0.0
-            } else {
-                0.25 + 5.0 * norm(map.iris_spin)
-            },
-            twitch: if nervous(map.twitch) { 1.0 } else { 0.0 },
-            tears: if critical_for >= TEARS_AFTER {
+            pulse_hz: 0.55 + 1.5 * s.load.value,
+            redness: smoothstep(0.56, 0.92, s.memory.value),
+            spin_speed: if down { 0.0 } else { 0.25 + 5.0 * s.flow.value },
+            twitch: if s.jitter.nervous { 1.0 } else { 0.0 },
+            tears: if s.critical_for >= TEARS_AFTER {
                 1.0
             } else {
                 0.0
             },
             stress: match level {
-                Level::Calm if any_anomaly => 0.25,
+                Level::Calm if s.anomaly => 0.25,
                 Level::Calm | Level::Down => 0.0,
                 Level::Alert => 0.5,
                 Level::Critical => 1.0,
@@ -155,17 +132,17 @@ impl MoodTarget {
                 Level::Critical => 1.12,
                 _ => 1.0,
             },
-            heat: smoothstep(0.65, 0.90, norm(map.heat)),
-            gaze: match (snap.worst, snap.worst_target) {
-                (_, Some(_)) if level >= Level::Alert => {
+            heat: smoothstep(0.65, 0.90, s.heat.value),
+            gaze: match s.focus {
+                Some(Focus::Targets) => {
                     let (x, y) = TARGETS_PANEL;
                     Gaze::At { x, y }
                 }
-                (Some(metric), _) if level >= Level::Alert => {
+                Some(Focus::Metric(metric)) => {
                     let (x, y) = gaze_towards(metric);
                     Gaze::At { x, y }
                 }
-                _ => Gaze::Wander,
+                None => Gaze::Wander,
             },
             level,
         }

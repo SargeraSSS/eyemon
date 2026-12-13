@@ -19,7 +19,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Block;
 
 use crate::app::{Detail, EyeMode, State};
-use crate::eye::{self, EyeView};
+use crate::eye;
+use crate::skins::RenderCtx;
 use widgets::{fg, panel, render_panel};
 
 /// Below this width the compact layout is used.
@@ -92,25 +93,6 @@ fn render_screen(buf: &mut Buffer, area: Rect, state: &mut State) {
     }
 }
 
-/// What drives the eye in the active preset, e.g. `pupil CPU · vessels RAM · iris net`.
-fn mapping_caption(state: &State, sep: &str, eq: &str) -> String {
-    use eyemon_core::preset::MapSource;
-    let name = |src: MapSource| match src {
-        MapSource::Metric(m) => m.label(),
-        MapSource::NetTotal => "net",
-    };
-    let m = &state.mapping;
-    [
-        ("pupil", m.pupil),
-        ("vessels", m.redness),
-        ("iris", m.iris_spin),
-    ]
-    .iter()
-    .map(|(part, src)| format!("{part}{eq}{}", name(*src)))
-    .collect::<Vec<_>>()
-    .join(sep)
-}
-
 /// Keys, presets and where files live, over the dashboard.
 fn draw_help(buf: &mut Buffer, area: Rect, state: &State) {
     let theme = &state.theme;
@@ -124,14 +106,15 @@ fn draw_help(buf: &mut Buffer, area: Rect, state: &State) {
     let mut lines = vec![
         heading("keys"),
         key("q", "quit"),
-        key("e", "eye: normal → full screen → hidden"),
+        key("e", "view: normal → full screen → hidden"),
+        key("w", "next skin: eye → fire → bonsai"),
         key("s", "sort processes by CPU / RAM"),
         key("/", "filter processes (esc clears)"),
         key("tab", "next panel (narrow terminals)"),
         key("n", "mute / unmute desktop notifications"),
         key("1-9", "switch preset"),
         key("h", "history: ←→ move, +/- zoom, tab machine, esc close"),
-        key("z", "zen: a sleepy eye that follows the music"),
+        key("z", "zen: the widget follows the music"),
         key("?", "this help (any key closes)"),
         Line::raw(""),
         heading("presets"),
@@ -151,12 +134,12 @@ fn draw_help(buf: &mut Buffer, area: Rect, state: &State) {
         lines.push(key(label, path));
     }
     lines.push(Line::raw(""));
-    lines.push(heading(
-        "the eye: pupil = cpu · red vessels = ram · iris spin = network",
-    ));
-    lines.push(heading(
-        "color = worst level · it looks at the panel that is in trouble",
-    ));
+    lines.push(heading(&format!(
+        "{}: {}",
+        state.widget.name(),
+        state.widget.legend(&state.mapping)
+    )));
+    lines.push(heading("color = worst level"));
 
     let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 4;
     let height = lines.len() as u16 + 2;
@@ -254,14 +237,15 @@ fn compact(buf: &mut Buffer, area: Rect, state: &mut State) {
     }
 }
 
+/// The mood widget, in a panel with its legend when `framed`.
 fn draw_eye(buf: &mut Buffer, area: Rect, state: &mut State, framed: bool) {
     let inner = if framed {
-        let title = format!("mood · {}", state.shader.name());
+        let title = format!("mood · {}", state.widget.name());
         let note = level_label(state.snap.level).to_lowercase();
         let block = panel(&state.theme, &title, Some(note), false);
         let inner = render_panel(buf, area, block);
         if inner.height > 2 {
-            let caption = mapping_caption(state, " · ", " ");
+            let caption = state.widget.legend(&state.mapping);
             let line = Line::styled(caption, fg(state.theme.muted)).centered();
             buf.set_line(inner.x, inner.bottom() - 1, &line, inner.width);
             Rect {
@@ -274,15 +258,14 @@ fn draw_eye(buf: &mut Buffer, area: Rect, state: &mut State, framed: bool) {
     } else {
         area
     };
-    state.eye_spot = Some(eye_spot(inner, state.aspect));
-    let view = EyeView {
-        mood: &state.mood,
+    state.eye_spot = state.widget.spot(inner, state.aspect);
+    let ctx = RenderCtx {
         theme: &state.theme,
         aspect: state.aspect,
-        t: state.t,
         half_blocks: state.half_blocks,
+        t: state.t,
     };
-    eye::render(buf, inner, state.shader.as_mut(), &view);
+    state.widget.render(buf, inner, &ctx);
 }
 
 /// Where an eye drawn in `area` is, in cells (the terminal size is filled in later).
@@ -353,6 +336,7 @@ fn draw_footer(buf: &mut Buffer, area: Rect, state: &State) {
     };
     if state.ui.zen {
         add("z", "leave zen");
+        add("w", "skin");
         add("q", "quit");
         add(
             "n",
@@ -373,7 +357,8 @@ fn draw_footer(buf: &mut Buffer, area: Rect, state: &State) {
         add("esc", "clear filter");
     } else {
         add("q", "quit");
-        add("e", "eye");
+        add("e", "view");
+        add("w", "skin");
         add("s", "sort");
         add("/", "filter");
         add("?", "help");
@@ -409,7 +394,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use eyemon_core::mood::Mood;
     use eyemon_core::reading::{
         DiskInfo, GpuReading, GpuStats, ProcInfo, Reading, SensorReading, SourceId, SourceMsg,
         SystemReading, ZramReading,
@@ -418,7 +402,17 @@ mod tests {
     use eyemon_core::theme::Theme;
 
     use crate::app::Ui;
-    use crate::eye::ProtoEye;
+    use crate::skins::{EyeSkin, SkinEnv};
+
+    fn skin_env() -> SkinEnv {
+        SkinEnv {
+            seed: 1,
+            calm_motion: false,
+            shader: "proto".into(),
+            state_dir: None,
+            demo: false,
+        }
+    }
 
     const SOLITUDE: &str = include_str!("../../../../tests/fixtures/themes/solitude.toml");
     const GIB: u64 = 1 << 30;
@@ -538,8 +532,9 @@ mod tests {
             zen_audio: false,
             audio: None,
             theme: Theme::from_omarchy_toml("solitude", SOLITUDE).unwrap(),
-            shader: Box::new(ProtoEye::new()),
-            mood: Mood::new(1),
+            widget: Box::new(EyeSkin::new(&skin_env())),
+            skin_env: skin_env(),
+            skin_forced: false,
             snap: Arc::new(e.snapshot(t)),
             ui: Ui::default(),
             aspect: 2.0,

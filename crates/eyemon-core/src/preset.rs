@@ -1,4 +1,5 @@
-//! Presets: detection parameters, thresholds and the metric → eye mapping.
+//! Presets: detection parameters, thresholds, the mood widget and the
+//! metric → signal mapping.
 //!
 //! Built-in presets are compiled in; user presets live in
 //! `~/.config/eyemon/presets/*.toml` and use the same schema.
@@ -40,6 +41,8 @@ pub struct Preset {
     #[serde(default)]
     pub detect: Detect,
     #[serde(default)]
+    pub widget: Widget,
+    #[serde(default)]
     pub eye: Eye,
     #[serde(default)]
     pub notify: Notify,
@@ -74,27 +77,73 @@ impl Default for Detect {
     }
 }
 
+/// The mood widget: which skin draws the mood, and how often.
+///
+/// Frame settings left out here are taken from `[eye]`, where older presets
+/// kept them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Widget {
+    /// `eye`, `fire`, `bonsai`, …
+    pub skin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps_max: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps_eco: Option<u32>,
+    /// Above this total CPU the animation slows down to `fps_eco`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eco_cpu_pct: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub half_blocks: Option<bool>,
+}
+
+impl Default for Widget {
+    fn default() -> Self {
+        Widget {
+            skin: "eye".into(),
+            fps_max: None,
+            fps_eco: None,
+            eco_cpu_pct: None,
+            half_blocks: None,
+        }
+    }
+}
+
+/// Settings of the eye skin. The frame settings are still read here for
+/// older presets; `[widget]` wins.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Eye {
     pub shader: String,
-    pub fps_max: u32,
-    pub fps_eco: u32,
-    /// Above this total CPU the animation slows down to `fps_eco`.
-    pub eco_cpu_pct: f32,
-    pub half_blocks: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps_max: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps_eco: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eco_cpu_pct: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub half_blocks: Option<bool>,
 }
 
 impl Default for Eye {
     fn default() -> Self {
         Eye {
             shader: "proto".into(),
-            fps_max: 30,
-            fps_eco: 8,
-            eco_cpu_pct: 85.0,
-            half_blocks: false,
+            fps_max: None,
+            fps_eco: None,
+            eco_cpu_pct: None,
+            half_blocks: None,
         }
     }
+}
+
+/// The frame settings in effect: `[widget]`, then `[eye]`, then defaults.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frames {
+    pub fps_max: u32,
+    pub fps_eco: u32,
+    pub eco_cpu_pct: f32,
+    pub half_blocks: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,27 +196,37 @@ pub struct Rule {
     pub clear: Option<f32>,
 }
 
-/// Which metric drives which part of the eye.
+/// Which metric drives which signal. Every skin reads the same signals: the
+/// eye shows `load` as its pupil, the fire as the height of its flames.
+///
+/// The names of older presets still work: `pupil` is `load`, `redness` is
+/// `memory`, `iris_spin` is `flow` and `twitch` is `jitter`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Mapping {
-    pub pupil: String,
-    pub pulse: String,
-    pub redness: String,
-    pub iris_spin: String,
-    pub twitch: String,
+    #[serde(alias = "pupil")]
+    pub load: String,
+    #[serde(alias = "redness")]
+    pub memory: String,
+    #[serde(alias = "iris_spin")]
+    pub flow: String,
+    #[serde(alias = "twitch")]
+    pub jitter: String,
     pub heat: String,
+    /// Older presets only: the pulse now follows `load`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pulse: Option<String>,
 }
 
 impl Default for Mapping {
     fn default() -> Self {
         Mapping {
-            pupil: "cpu_total".into(),
-            pulse: "cpu_total".into(),
-            redness: "ram_used_pct".into(),
-            iris_spin: "net_total_mb_s".into(),
-            twitch: "cpu_temp".into(),
+            load: "cpu_total".into(),
+            memory: "ram_used_pct".into(),
+            flow: "net_total_mb_s".into(),
+            jitter: "cpu_temp".into(),
             heat: "gpu_temp".into(),
+            pulse: None,
         }
     }
 }
@@ -203,11 +262,10 @@ pub struct ResolvedRule {
 /// The mapping with metric names resolved.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResolvedMapping {
-    pub pupil: MapSource,
-    pub pulse: MapSource,
-    pub redness: MapSource,
-    pub iris_spin: MapSource,
-    pub twitch: MapSource,
+    pub load: MapSource,
+    pub memory: MapSource,
+    pub flow: MapSource,
+    pub jitter: MapSource,
     pub heat: MapSource,
 }
 
@@ -258,9 +316,12 @@ impl Preset {
         if !(0.0..1.0).contains(&d.min_std_frac) {
             return Err(invalid("detect.min_std_frac", "must be in 0..1"));
         }
-        let e = &self.eye;
-        if !(1..=120).contains(&e.fps_max) || !(1..=120).contains(&e.fps_eco) {
-            return Err(invalid("eye.fps_max", "fps must be 1–120"));
+        let f = self.frames();
+        if !(1..=120).contains(&f.fps_max) || !(1..=120).contains(&f.fps_eco) {
+            return Err(invalid("widget.fps_max", "fps must be 1–120"));
+        }
+        if self.widget.skin.trim().is_empty() {
+            return Err(invalid("widget.skin", "must not be empty"));
         }
         for rule in &self.rules {
             let metric = MetricId::from_key(&rule.metric)
@@ -305,14 +366,39 @@ impl Preset {
 
     pub fn resolved_mapping(&self) -> Result<ResolvedMapping, PresetError> {
         let m = &self.mapping;
+        if let Some(pulse) = &m.pulse {
+            MapSource::parse(pulse)?;
+        }
         Ok(ResolvedMapping {
-            pupil: MapSource::parse(&m.pupil)?,
-            pulse: MapSource::parse(&m.pulse)?,
-            redness: MapSource::parse(&m.redness)?,
-            iris_spin: MapSource::parse(&m.iris_spin)?,
-            twitch: MapSource::parse(&m.twitch)?,
+            load: MapSource::parse(&m.load)?,
+            memory: MapSource::parse(&m.memory)?,
+            flow: MapSource::parse(&m.flow)?,
+            jitter: MapSource::parse(&m.jitter)?,
             heat: MapSource::parse(&m.heat)?,
         })
+    }
+
+    /// Frame settings: `[widget]` wins over `[eye]`, where older presets kept them.
+    pub fn frames(&self) -> Frames {
+        let (w, e) = (&self.widget, &self.eye);
+        Frames {
+            fps_max: w.fps_max.or(e.fps_max).unwrap_or(30),
+            fps_eco: w.fps_eco.or(e.fps_eco).unwrap_or(8),
+            eco_cpu_pct: w.eco_cpu_pct.or(e.eco_cpu_pct).unwrap_or(85.0),
+            half_blocks: w.half_blocks.or(e.half_blocks).unwrap_or(false),
+        }
+    }
+
+    /// Things in a valid preset that do not work as written any more.
+    pub fn notes(&self) -> Vec<String> {
+        let m = &self.mapping;
+        match &m.pulse {
+            Some(pulse) if *pulse != m.load => vec![format!(
+                "preset {}: mapping.pulse is gone, the pulse follows load ({}), not {pulse}",
+                self.name, m.load
+            )],
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -345,7 +431,39 @@ mod tests {
         let p = Preset::from_toml_str("name = \"x\"").unwrap();
         assert_eq!(p.detect, Detect::default());
         assert!(p.rules.is_empty());
-        assert_eq!(p.resolved_mapping().unwrap().iris_spin, MapSource::NetTotal);
+        assert_eq!(p.resolved_mapping().unwrap().flow, MapSource::NetTotal);
+        assert_eq!(p.widget.skin, "eye");
+        assert_eq!(p.frames().fps_max, 30);
+    }
+
+    #[test]
+    fn old_eye_names_still_work() {
+        let p = Preset::from_toml_str(
+            "name = \"x\"\n[eye]\nshader = \"proto\"\nfps_max = 20\nhalf_blocks = true\n\
+             [mapping]\npupil = \"gpu_util\"\npulse = \"gpu_util\"\n\
+             redness = \"swap_used_pct\"\niris_spin = \"cpu_total\"\ntwitch = \"gpu_temp\"",
+        )
+        .unwrap();
+        let m = p.resolved_mapping().unwrap();
+        assert_eq!(m.load, MapSource::Metric(MetricId::GpuUtil));
+        assert_eq!(m.memory, MapSource::Metric(MetricId::SwapPct));
+        assert_eq!(m.flow, MapSource::Metric(MetricId::CpuTotal));
+        assert_eq!(m.jitter, MapSource::Metric(MetricId::GpuTemp));
+        assert_eq!(p.frames().fps_max, 20);
+        assert!(p.frames().half_blocks);
+        assert!(p.notes().is_empty(), "the same pulse as load");
+    }
+
+    #[test]
+    fn widget_wins_over_eye_and_a_different_pulse_is_noted() {
+        let p = Preset::from_toml_str(
+            "name = \"x\"\n[widget]\nskin = \"fire\"\nfps_max = 12\n[eye]\nfps_max = 20\n\
+             [mapping]\npulse = \"gpu_temp\"",
+        )
+        .unwrap();
+        assert_eq!(p.widget.skin, "fire");
+        assert_eq!(p.frames().fps_max, 12);
+        assert_eq!(p.notes().len(), 1);
     }
 
     #[test]
@@ -356,6 +474,9 @@ mod tests {
             "name = \"x\"\n[detect]\nz_enter = 1.0\nz_exit = 2.0",
             "name = \"x\"\nkey = 12",
             "name = \"x\"\n[mapping]\npupil = \"nope\"",
+            "name = \"x\"\n[mapping]\npulse = \"nope\"",
+            "name = \"x\"\n[widget]\nfps_max = 0",
+            "name = \"x\"\n[widget]\nskin = \"\"",
             "name = \"x\"\ncolour = \"red\"",
         ];
         for text in bad {
