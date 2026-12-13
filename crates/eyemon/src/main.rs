@@ -67,6 +67,10 @@ struct Cli {
     #[arg(long, value_name = "NAME")]
     skin: Option<String>,
 
+    /// Remove the saved bonsai and exit; the next run plants a new one.
+    #[arg(long)]
+    reset_bonsai: bool,
+
     /// Draw the eye with half blocks: twice the vertical resolution, no ASCII look.
     #[arg(long)]
     half_blocks: bool,
@@ -126,6 +130,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
         .clone()
         .unwrap_or_else(|| paths.config_file.clone());
     let explicit = cli.config.is_some();
+
+    if cli.reset_bonsai {
+        let file = paths.state_dir.join(skins::BONSAI_FILE);
+        if skins::reset_bonsai(&paths.state_dir)
+            .with_context(|| format!("cannot remove {}", file.display()))?
+        {
+            println!(
+                "removed {}: the next bonsai starts as a sapling",
+                file.display()
+            );
+        } else {
+            println!("no bonsai yet ({} does not exist)", file.display());
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
 
     match &cli.command {
         Some(Command::Paths) => {
@@ -273,6 +292,10 @@ fn print_paths(
     println!("presets  {}", paths.presets_dir.display());
     println!("logs     {}", paths.state_dir.display());
     println!("history  {}", paths.state_dir.join(history::FILE).display());
+    println!(
+        "bonsai   {}",
+        paths.state_dir.join(skins::BONSAI_FILE).display()
+    );
     println!("theme    {theme}");
 }
 
