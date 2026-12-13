@@ -4,17 +4,16 @@ A terminal system monitor with a living ASCII eye. It is meant to stay open on a
 second screen: you notice that something is wrong from the corner of your eye
 before you read a single number.
 
-```
- eyemon host · preset balanced · theme solitude                                    ● CRITICAL  11:55:36
-╭ cpu ────────────────────────────── 12 threads · 4.1 GHz ╮╭ mood · proto ─────────────── critical ╮
-│96%  load 11.97 · 99°C · fans 6410/6510 rpm · up 1h 0m   ││        .:===-:..:::-:::..             │
-│                                 ▅▅▄▅▆▆▇▇▆▆▅▄▆▅▆▇▆▆▆▄▅▅││     .-==-:..     @@@@@@@@......@@@@   │
-│                                 █████████████████████││  .:-==:..::-::.  @@@@........  ....@@@ │
-│C0  ████████████████████··   96%  C1  ████████████  100%││ :-=-:..::::..  @@@.:***+--**=-::::.@@@│
-...
-│11:55:32  WARN  cpu_temp     99.0°C ≥ 90°C for 20s → alert                                         │
-│11:55:35  ERROR cpu_temp     99.0°C ≥ 98°C for 20s → critical                                      │
-```
+![Calm: everything within thresholds](assets/calm.png)
+
+| Overheating: the eye turns red and looks at the CPU | Full-screen eye (`e`) |
+| --- | --- |
+| ![CPU at 99 °C, critical](assets/critical.png) | ![The eye on the whole screen](assets/eye-full.png) |
+
+![Network storm on the Tokyo Night theme](assets/theme-tokyo-night.png)
+
+All screenshots come from `eyemon --simulate`, so the host, the numbers and the
+processes are made up.
 
 - **The eye shows the worst state.** Calm: slow breathing, idle glances.
   Alert and critical: the iris takes the status color, the eye opens wide,
@@ -223,6 +222,9 @@ eyemon --simulate leak       # RAM fills up to 96 %
 eyemon --simulate storm      # network bursts and a hot GPU
 eyemon --simulate calm
 ```
+
+The host is called `demo` and the process list is made up, so a recording
+shows nothing of your machine.
 
 Each scenario loops. Add `--no-notify` to keep your desktop quiet.
 

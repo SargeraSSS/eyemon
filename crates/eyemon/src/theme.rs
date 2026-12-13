@@ -22,9 +22,7 @@ pub fn load(paths: &Paths, choice: &ThemeChoice) -> (Theme, Option<String>) {
             (colors, name)
         }
         ThemeLocation::File(path) => {
-            let name = path
-                .file_stem()
-                .map_or_else(|| "custom".to_owned(), |s| s.to_string_lossy().into_owned());
+            let name = file_theme_name(&path);
             (path, name)
         }
     };
@@ -46,5 +44,34 @@ pub fn load(paths: &Paths, choice: &ThemeChoice) -> (Theme, Option<String>) {
                 Some(format!("cannot read theme {}: {err}", path.display())),
             )
         }
+    }
+}
+
+/// `themes/tokyo-night/colors.toml` is "tokyo-night"; `dusk.toml` is "dusk".
+fn file_theme_name(path: &std::path::Path) -> String {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+    let parent = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|s| s.to_string_lossy().into_owned());
+    match (stem.as_deref(), parent) {
+        (Some("colors"), Some(dir)) => dir,
+        (Some(stem), _) => stem.to_owned(),
+        _ => "custom".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn file_theme_names() {
+        assert_eq!(
+            file_theme_name(Path::new("/t/tokyo-night/colors.toml")),
+            "tokyo-night"
+        );
+        assert_eq!(file_theme_name(Path::new("/t/dusk.toml")), "dusk");
     }
 }
