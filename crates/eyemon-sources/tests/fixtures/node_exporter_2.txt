@@ -1,0 +1,43 @@
+# HELP node_cpu_seconds_total Seconds the CPUs spent in each mode.
+# TYPE node_cpu_seconds_total counter
+node_cpu_seconds_total{cpu="0",mode="idle"} 101
+node_cpu_seconds_total{cpu="0",mode="iowait"} 0
+node_cpu_seconds_total{cpu="0",mode="system"} 11
+node_cpu_seconds_total{cpu="0",mode="user"} 53
+node_cpu_seconds_total{cpu="1",mode="idle"} 103
+node_cpu_seconds_total{cpu="1",mode="iowait"} 6
+node_cpu_seconds_total{cpu="1",mode="system"} 5
+node_cpu_seconds_total{cpu="1",mode="user"} 21
+# TYPE node_load1 gauge
+node_load1 0.5
+node_load5 0.4
+node_load15 0.3
+node_boot_time_seconds 1.7e+09
+node_time_seconds 1.7000864e+09
+node_memory_MemTotal_bytes 4e+09
+node_memory_MemAvailable_bytes 3e+09
+node_memory_SwapTotal_bytes 1e+09
+node_memory_SwapFree_bytes 1e+09
+node_filesystem_size_bytes{device="/dev/vda1",fstype="ext4",mountpoint="/"} 1e+11
+node_filesystem_avail_bytes{device="/dev/vda1",fstype="ext4",mountpoint="/"} 2.5e+10
+node_filesystem_size_bytes{device="/dev/vda1",fstype="ext4",mountpoint="/srv/data"} 1e+11
+node_filesystem_avail_bytes{device="/dev/vda1",fstype="ext4",mountpoint="/srv/data"} 2.5e+10
+node_filesystem_size_bytes{device="/dev/vda15",fstype="vfat",mountpoint="/boot"} 1e+08
+node_filesystem_avail_bytes{device="/dev/vda15",fstype="vfat",mountpoint="/boot"} 5e+07
+node_filesystem_size_bytes{device="tmpfs",fstype="tmpfs",mountpoint="/run"} 4e+08
+node_filesystem_avail_bytes{device="tmpfs",fstype="tmpfs",mountpoint="/run"} 4e+08
+node_filesystem_size_bytes{device="overlay",fstype="overlay",mountpoint="/var/lib/docker/overlay2/abc/merged"} 1e+11
+node_filesystem_avail_bytes{device="overlay",fstype="overlay",mountpoint="/var/lib/docker/overlay2/abc/merged"} 2.5e+10
+node_network_receive_bytes_total{device="eth0"} 1.005e+09
+node_network_transmit_bytes_total{device="eth0"} 2.01e+08
+node_network_receive_bytes_total{device="lo"} 6e+09
+node_network_transmit_bytes_total{device="lo"} 5e+09
+node_network_receive_bytes_total{device="docker0"} 2e+07
+node_network_transmit_bytes_total{device="docker0"} 1e+07
+node_disk_read_bytes_total{device="vda"} 1.005e+08
+node_disk_written_bytes_total{device="vda"} 2.02e+08
+node_disk_read_bytes_total{device="dm-0"} 1.005e+08
+node_disk_written_bytes_total{device="dm-0"} 2.02e+08
+node_hwmon_temp_celsius{chip="platform_coretemp_0",sensor="temp1"} 48
+node_hwmon_temp_celsius{chip="acpitz",sensor="temp1"} 30
+node_uname_info{domainname="(none)",machine="x86_64",nodename="vps-1",release="6.8.0",sysname="Linux",version="#1 SMP"} 1
