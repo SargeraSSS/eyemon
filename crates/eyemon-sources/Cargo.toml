@@ -12,6 +12,10 @@ nvml-wrapper = "0.13"
 sysinfo.workspace = true
 tokio = { workspace = true }
 tracing.workspace = true
+ureq = "3.6"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

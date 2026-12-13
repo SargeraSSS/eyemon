@@ -102,6 +102,91 @@ impl Scenario {
     }
 }
 
+/// Remote targets of the demo: a host and a health check.
+pub const DEMO_TARGETS: [(&str, bool); 2] = [("web-1", true), ("api", false)];
+/// How often demo targets report.
+pub const DEMO_TARGET_INTERVAL: Duration = Duration::from_secs(1);
+/// The api check answers this slowly when it struggles, ms; its `slow_ms` is 1000.
+pub const DEMO_SLOW_MS: u64 = 1000;
+
+/// Feeds [`DEMO_TARGETS`] (engine indexes `first`, `first + 1`). In the storm
+/// the api gets slow, then stops answering for half a minute.
+pub fn spawn_demo_targets(
+    scenario: Scenario,
+    first: usize,
+    tx: tokio::sync::mpsc::Sender<eyemon_core::reading::SourceMsg>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    use eyemon_core::reading::SourceMsg;
+    use eyemon_core::target::{CheckResult, HostReading, TargetUpdate};
+    std::thread::Builder::new()
+        .name("eyemon-sim-targets".into())
+        .spawn(move || {
+            let start = Instant::now();
+            loop {
+                let t = start.elapsed().as_secs_f32();
+                let wobble = (t * 0.9).sin() * 5.0;
+                let host = HostReading {
+                    system: SystemReading {
+                        cpu_pct: 22.0 + wobble,
+                        cores: vec![22.0 + wobble; 4],
+                        load: [0.9, 0.8, 0.7],
+                        uptime_s: 41 * 86_400,
+                        ram_total: 8 * GIB,
+                        ram_used: 4 * GIB + GIB / 2,
+                        disks: vec![DiskInfo {
+                            mount: "/".into(),
+                            total: 160 * GIB,
+                            used: 98 * GIB,
+                        }],
+                        net_rx_bps: 2.4e6 + f64::from(wobble) * 1e5,
+                        net_tx_bps: 0.8e6,
+                        net_iface: "eth0".into(),
+                        ..SystemReading::default()
+                    },
+                    hostname: Some("web-1".into()),
+                    cpu_temp: None,
+                    has_rates: true,
+                };
+                let phase = t % 80.0;
+                let api = match scenario {
+                    Scenario::Storm if (20.0..30.0).contains(&phase) => CheckResult {
+                        ok: true,
+                        status: Some(200),
+                        latency_ms: 1400.0 + wobble * 40.0,
+                        error: None,
+                    },
+                    Scenario::Storm if (30.0..60.0).contains(&phase) => CheckResult {
+                        ok: false,
+                        status: Some(502),
+                        latency_ms: 30.0,
+                        error: Some("HTTP 502".into()),
+                    },
+                    _ => CheckResult {
+                        ok: true,
+                        status: Some(200),
+                        latency_ms: 85.0 + wobble * 3.0,
+                        error: None,
+                    },
+                };
+                let msgs = [
+                    (first, TargetUpdate::Host(Ok(host))),
+                    (first + 1, TargetUpdate::Check(api)),
+                ];
+                for (index, update) in msgs {
+                    let msg = SourceMsg::Target {
+                        index,
+                        at: Instant::now(),
+                        update,
+                    };
+                    if tx.blocking_send(msg).is_err() {
+                        return;
+                    }
+                }
+                std::thread::sleep(DEMO_TARGET_INTERVAL);
+            }
+        })
+}
+
 /// A made-up process list that fits the scenario: who is heating the CPU,
 /// who is leaking, so a demo never shows the real machine's processes.
 fn processes(scenario: Scenario, f: &Frame) -> Arc<[ProcInfo]> {
