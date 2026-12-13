@@ -78,6 +78,7 @@ preset = "balanced"        # preset to start with
 theme = "auto"             # auto (Omarchy), ansi, or a path to a colors.toml
 sample_interval_ms = 1000  # how often sources are read
 history_minutes = 15       # history kept in RAM for the charts
+notifications = true       # false starts muted (n still toggles)
 
 [log]
 retention_days = 14        # older log files are deleted

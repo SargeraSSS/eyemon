@@ -171,7 +171,7 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     if opts.simulate.is_none() {
         spawn_journal(paths.state_dir.clone(), events_tx.subscribe())?;
     }
-    let notify_on = Arc::new(AtomicBool::new(!opts.no_notify));
+    let notify_on = Arc::new(AtomicBool::new(config.notifications && !opts.no_notify));
     let (notify_tx, notify_rx) = watch::channel(preset.notify.clone());
     crate::notifier::spawn(
         events_tx.subscribe(),
