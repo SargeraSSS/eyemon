@@ -1,0 +1,41 @@
+#!/bin/bash
+# Open eyemon in a terminal window, or focus it if it is already open.
+#
+#   eyemon-open [MONITOR]
+#
+# MONITOR (e.g. eDP-1) is where the window goes; $EYEMON_MONITOR works too.
+# Without it the window opens on the focused monitor. Needs Hyprland.
+
+set -euo pipefail
+
+CLASS=org.eyemon
+MONITOR=${1:-${EYEMON_MONITOR:-}}
+
+window() {
+  hyprctl clients -j | jq -r --arg c "$CLASS" '[.[] | select(.class == $c)][0].address // empty'
+}
+
+addr=$(window)
+if [[ -n $addr ]]; then
+  hyprctl dispatch focuswindow "address:$addr" >/dev/null 2>&1 ||
+    hyprctl eval "hl.dispatch(hl.dsp.focus({ window = \"address:$addr\" }))" >/dev/null
+  exit 0
+fi
+
+if command -v omarchy-launch-tui >/dev/null; then
+  omarchy-launch-tui --app-id="$CLASS" eyemon >/dev/null 2>&1 &
+  disown
+else
+  setsid -f "${TERMINAL:-foot}" --app-id="$CLASS" -e eyemon >/dev/null 2>&1
+fi
+
+[[ -z $MONITOR ]] && exit 0
+for _ in $(seq 50); do
+  addr=$(window)
+  if [[ -n $addr ]]; then
+    hyprctl dispatch movewindow "mon:$MONITOR,address:$addr" >/dev/null 2>&1 ||
+      hyprctl eval "hl.dispatch(hl.dsp.window.move({ monitor = \"$MONITOR\", window = \"address:$addr\" }))" >/dev/null
+    exit 0
+  fi
+  sleep 0.1
+done
