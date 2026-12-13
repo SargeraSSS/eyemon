@@ -12,7 +12,7 @@ expression: "screen(120, 40, &mut state)"
 │C2  ████··················╭ help ───────────────────────────────────────────────── eyemon ╮-+=#==+*:::::::.@@     .::.│
 │C4  ███████···············│ keys                                                          │#@@  #-+#::::::::.@@    .::│
 │C6  ███████████···········│   q        quit                                               │=    +-=*-:::::::.++    .::│
-│C8  ███████████████·······│   e        widget: normal → full screen → hidden              │=+-*=+==::::::.+++     .::.│
+│C8  ███████████████·······│   e        view: normal → full screen → hidden                │=+-*=+==::::::.+++     .::.│
 │C10 ██████████████████····│   w        next skin: eye → fire → bonsai                     │=*+=#+::::..+++       .::. │
 ╰──────────────────────────│   s        sort processes by CPU / RAM                        │+....++++++        .:::.   │
 ╭ gpu ─────────────────────│   /        filter processes (esc clears)                      │  ++           ..:-:.      │
@@ -41,4 +41,4 @@ expression: "screen(120, 40, &mut state)"
 │                                                                    ││                                                │
 │                                                                    ││                                                │
 ╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
- q quit   e eye   w skin   s sort   / filter   ? help   1-9 preset   n mute   h history
+ q quit   e view   w skin   s sort   / filter   ? help   1-9 preset   n mute   h history

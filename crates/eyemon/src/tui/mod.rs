@@ -106,7 +106,7 @@ fn draw_help(buf: &mut Buffer, area: Rect, state: &State) {
     let mut lines = vec![
         heading("keys"),
         key("q", "quit"),
-        key("e", "widget: normal → full screen → hidden"),
+        key("e", "view: normal → full screen → hidden"),
         key("w", "next skin: eye → fire → bonsai"),
         key("s", "sort processes by CPU / RAM"),
         key("/", "filter processes (esc clears)"),
@@ -357,7 +357,7 @@ fn draw_footer(buf: &mut Buffer, area: Rect, state: &State) {
         add("esc", "clear filter");
     } else {
         add("q", "quit");
-        add("e", "eye");
+        add("e", "view");
         add("w", "skin");
         add("s", "sort");
         add("/", "filter");

@@ -2,9 +2,10 @@
 //! smoke is errors, and when the service goes down the fire goes out, leaving
 //! embers and one column of smoke.
 //!
-//! The flames are the Doom fire: a grid of heat where every cell takes the
-//! heat of the cell below it, a little cooler and a little to the side. The
-//! grid steps at a fixed rate whatever the frame rate is.
+//! The flames are a teardrop that turbulence tears into tongues: value noise
+//! rising through it breaks the edges and the tips, and a slower noise along
+//! the base makes some tongues taller than others. Everything is a function of
+//! time, so the fire looks the same at any frame rate.
 
 use eyemon_core::color::{Color, Rgb};
 use eyemon_core::model::Level;
@@ -17,16 +18,11 @@ use super::{MoodWidget, Paint, RenderCtx, Rng, SkinEnv, ease, source_label};
 use crate::eye::RAMP;
 use crate::tui::to_tui;
 
-/// Grid steps per second.
-const STEP_HZ: f32 = 30.0;
-/// At most this many steps per frame, so a stall does not freeze the frame.
-const MAX_STEPS: u32 = 8;
-
-const EMBER: Rgb = Rgb::new(150, 40, 18);
-const RED: Rgb = Rgb::new(214, 72, 24);
-const ORANGE: Rgb = Rgb::new(250, 140, 40);
-const YELLOW: Rgb = Rgb::new(255, 214, 110);
-const WHITE: Rgb = Rgb::new(255, 244, 210);
+const EMBER: Rgb = Rgb::new(140, 36, 16);
+const RED: Rgb = Rgb::new(220, 64, 22);
+const ORANGE: Rgb = Rgb::new(255, 136, 36);
+const YELLOW: Rgb = Rgb::new(255, 210, 96);
+const WHITE: Rgb = Rgb::new(255, 246, 214);
 const WOOD: Rgb = Rgb::new(150, 92, 52);
 
 /// A spark or a puff of smoke, in fractions of the fire area: `x` from the
@@ -43,9 +39,45 @@ struct Particle {
     phase: f32,
 }
 
+/// Where the flames stand in an area, in cells.
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    /// Middle of the base, in columns.
+    cx: f32,
+    /// Rows above the logs.
+    rows: f32,
+    /// Flame height in rows.
+    height: f32,
+    /// Half the width of the base in columns.
+    half: f32,
+}
+
+impl Shape {
+    fn new(area: Rect, aspect: f32, size: f32) -> Self {
+        let rows = f32::from(area.height.saturating_sub(1));
+        let height = (rows * (0.42 + 0.55 * size)).max(1.0);
+        // A flame is about half as wide as it is tall; cells are `aspect` tall.
+        let max_half = rows * aspect * 0.3;
+        Shape {
+            cx: f32::from(area.width) / 2.0,
+            rows,
+            height,
+            half: (max_half * (0.75 + 0.25 * size))
+                .min(f32::from(area.width) * 0.2)
+                .max(1.5),
+        }
+    }
+
+    /// The flame top as a fraction of the area height.
+    fn top(self) -> f32 {
+        self.height / self.rows.max(1.0)
+    }
+}
+
 pub struct Fire {
     rng: Rng,
     calm: bool,
+    seed: f32,
     /// Eased signals.
     load: f32,
     flow: f32,
@@ -55,17 +87,16 @@ pub struct Fire {
     /// 1 while the service is down; eased, so the fire dies down.
     out: f32,
     level: Level,
-    /// Time not yet stepped, seconds.
-    pending: f32,
+    /// Fire time: runs faster when the fire is wild, slower with calm motion.
+    t: f32,
+    /// Flame top as a fraction of the area, from the last frame (for particles).
+    top: f32,
+    /// Base half-width as a fraction of the area width.
+    spread: f32,
     spark_due: f32,
     smoke_due: f32,
-    /// Heat, row by row from the top, `w × h`.
-    grid: Vec<f32>,
-    w: usize,
-    h: usize,
     sparks: Vec<Particle>,
     smoke: Vec<Particle>,
-    flip: bool,
 }
 
 impl Fire {
@@ -73,6 +104,7 @@ impl Fire {
         Fire {
             rng: Rng::new(env.seed ^ 0xF1E),
             calm: env.calm_motion,
+            seed: (env.seed % 997) as f32,
             load: 0.2,
             flow: 0.0,
             errors: 0.0,
@@ -80,104 +112,69 @@ impl Fire {
             alarm: 0.0,
             out: 0.0,
             level: Level::Calm,
-            pending: 0.0,
+            t: 0.0,
+            top: 0.4,
+            spread: 0.15,
             spark_due: 0.0,
             smoke_due: 0.0,
-            grid: Vec::new(),
-            w: 0,
-            h: 0,
             sparks: Vec::new(),
             smoke: Vec::new(),
-            flip: false,
         }
     }
 
-    /// The log line, centered under the fire: `(first column, width)`.
-    fn logs(w: usize) -> (usize, usize) {
-        let lw = ((w as f32 * 0.55) as usize).clamp(3.min(w), 64.min(w));
+    /// The log line under the fire: `(first column, width)`.
+    fn logs(w: usize, half: f32) -> (usize, usize) {
+        let lw = ((half * 2.8) as usize).clamp(3.min(w), w);
         ((w - lw) / 2, lw)
     }
 
-    fn resize(&mut self, w: usize, h: usize) {
-        if (w, h) != (self.w, self.h) {
-            self.grid = vec![0.0; w * h];
-            self.w = w;
-            self.h = h;
+    /// Heat of the flames at `(x, y)`: `x` in base half-widths from the
+    /// middle, `y` in flame heights above the logs. 0..1.
+    fn flame(&self, x: f32, y: f32) -> f32 {
+        let t = self.t;
+        let s = self.seed;
+        let lit = 1.0 - self.out;
+        // Tongues: some columns burn taller than others, and they wander.
+        let tongue = 0.62 + 0.55 * fbm(x * 1.9 + s, t * 0.55, 2);
+        let y = y / (tongue * lit).max(0.05);
+        if !(0.0..1.0).contains(&y) {
+            return 0.0;
         }
+        // A teardrop: widest a little above the base, a point at the top.
+        let bulge = 1.0 + 0.25 * (1.0 - (y * 3.0 - 0.6).powi(2)).max(0.0);
+        let width = (1.0 - y).powf(0.7) * bulge;
+        let edge = 1.0 - x.abs() / width.max(1e-3);
+        if edge <= 0.0 {
+            return 0.0;
+        }
+        // Turbulence rising through it tears the edges and the tips.
+        let wild = 1.0 + 0.7 * self.alarm;
+        let turb = fbm(x * 2.4 + s * 0.3, y * 3.2 - t * 2.1 * wild, 3);
+        let tear = (turb - 0.45) * (0.45 + 0.9 * y) * wild;
+        let core = edge.powf(0.6) * (1.0 - 0.75 * y);
+        (core - tear.max(0.0) * 1.1 + 0.1 * (0.5 - turb)).clamp(0.0, 1.0) * lit.max(0.0)
     }
 
-    /// One step of the grid and the particles; `dt` is one step's time.
-    fn step(&mut self, dt: f32) {
-        let (w, h) = (self.w, self.h);
-        if w == 0 || h == 0 {
-            return;
-        }
-        let (x0, lw) = Fire::logs(w);
-        let lit = 1.0 - self.out;
-        // The bottom row feeds the fire: hottest in the middle of the logs.
-        let source = (0.62 + 0.38 * self.load) * lit;
-        for x in 0..w {
-            let v = if x >= x0 && x < x0 + lw {
-                let edge = ((x - x0) as f32 + 0.5) / lw as f32 * 2.0 - 1.0;
-                let taper = 1.0 - edge * edge * edge * edge;
-                let flicker = if self.calm {
-                    0.95
-                } else {
-                    0.8 + 0.2 * self.rng.unit()
-                };
-                // Embers glow on where the fire was.
-                let ember = if self.rng.unit() < 0.18 * self.out {
-                    0.25 + 0.2 * self.rng.unit()
-                } else {
-                    0.0
-                };
-                (source * taper * flicker).max(ember)
-            } else {
-                0.0
-            };
-            self.grid[(h - 1) * w + x] = v;
-        }
-        // Flames reach this many rows on average: more load, taller fire.
-        let reach = (h as f32 * (0.28 + 0.62 * self.load) * lit).max(1.5);
-        let decay = (source.max(0.3) - 0.08) / reach;
-        let wild = 1.0 + 0.6 * self.alarm;
-        // Alternate the sweep, or the flames lean to one side.
-        self.flip = !self.flip;
-        for y in 1..h {
-            for k in 0..w {
-                let x = if self.flip { w - 1 - k } else { k };
-                let below = self.grid[y * w + x];
-                let r = if self.calm {
-                    0.5 + 0.5 * self.rng.unit()
-                } else {
-                    self.rng.unit() * 2.0 * wild
-                };
-                let shift = if self.calm {
-                    0
-                } else {
-                    (self.rng.next_u64() % 3) as isize - 1
-                };
-                let to = (x as isize + shift).clamp(0, w as isize - 1) as usize;
-                let cooled = (below - r * decay).max(0.0);
-                self.grid[(y - 1) * w + to] = cooled;
-            }
-        }
-        self.step_particles(dt, reach / h as f32);
+    /// Embers on the logs, glowing on after the fire went out.
+    fn ember(&self, x: f32) -> f32 {
+        let n = fbm(x * 5.0 + self.seed, self.t * 0.4, 2);
+        ((n - 0.55) * 2.2).clamp(0.0, 0.6) * self.out
     }
 
-    fn step_particles(&mut self, dt: f32, top: f32) {
+    fn step_particles(&mut self, dt: f32) {
         let lit = 1.0 - self.out;
+        let top = self.top;
         // Sparks: more with more traffic.
         let calm = if self.calm { 0.3 } else { 1.0 };
         self.spark_due += dt * (0.6 + 14.0 * self.flow) * lit * calm;
         while self.spark_due >= 1.0 {
             self.spark_due -= 1.0;
-            let x = 0.5 + (self.rng.unit() - 0.5) * 0.35;
+            let x = 0.5 + (self.rng.unit() - 0.5) * self.spread * 1.2;
             self.sparks.push(Particle {
                 x,
-                y: top * (0.6 + 0.4 * self.rng.unit()),
-                vx: (self.rng.unit() - 0.5) * 0.08,
-                vy: 0.25 + 0.3 * self.rng.unit(),
+                y: top * (0.5 + 0.5 * self.rng.unit()),
+                vx: (self.rng.unit() - 0.5) * 0.06,
+                vy: 0.22 + 0.3 * self.rng.unit(),
                 age: 0.0,
                 life: 0.8 + 1.4 * self.rng.unit(),
                 phase: 0.0,
@@ -188,10 +185,10 @@ impl Fire {
         self.smoke_due += dt * rate;
         while self.smoke_due >= 1.0 {
             self.smoke_due -= 1.0;
-            let spread = 0.3 * lit + 0.02;
+            let spread = self.spread * lit + 0.02;
             self.smoke.push(Particle {
                 x: 0.5 + (self.rng.unit() - 0.5) * spread,
-                y: (top * 0.85).max(0.05),
+                y: (top * 0.9).max(0.05),
                 vx: 0.01 + 0.02 * self.rng.unit() * lit,
                 vy: 0.1 + 0.06 * self.rng.unit(),
                 age: 0.0,
@@ -253,7 +250,9 @@ impl MoodWidget for Fire {
         let rate = if out > self.out { 1.2 } else { 2.5 };
         ease(&mut self.out, out, rate, dt);
         self.level = s.level;
-        self.pending = (self.pending + dt).min(MAX_STEPS as f32 / STEP_HZ);
+        let pace = if self.calm { 0.4 } else { 1.0 } * (1.0 + 0.5 * self.alarm);
+        self.t += dt * pace;
+        self.step_particles(dt);
     }
 
     fn render(&mut self, buf: &mut Buffer, area: Rect, ctx: &RenderCtx<'_>) {
@@ -261,54 +260,31 @@ impl MoodWidget for Fire {
             return;
         }
         let paint = Paint::of(ctx.theme);
-        let half = ctx.half_blocks && paint.is_some();
+        let shape = Shape::new(area, ctx.aspect, self.load);
+        self.top = shape.top();
+        self.spread = shape.half / f32::from(area.width);
         let rows = area.height - 1;
-        let sub = if half { 2 } else { 1 };
-        self.resize(usize::from(area.width), usize::from(rows) * sub);
-        while self.pending >= 1.0 / STEP_HZ {
-            self.pending -= 1.0 / STEP_HZ;
-            self.step(1.0 / STEP_HZ);
-        }
-
         let status = |l: Level| ctx.theme.status(l);
-        let alarm_tint = |c: Rgb, p: &Paint| c.mix(p.status(Level::Critical), 0.25 * self.alarm);
-        let w = self.w;
+        let tint = |c: Rgb, p: &Paint| c.mix(p.status(Level::Critical), 0.2 * self.alarm);
         for j in 0..rows {
+            let y = (shape.rows - (f32::from(j) + 0.5)) / shape.height;
             for i in 0..area.width {
-                let Some(cell) = buf.cell_mut((area.x + i, area.y + j)) else {
+                let x = (f32::from(i) + 0.5 - shape.cx) / shape.half;
+                let mut v = self.flame(x, y);
+                if j == rows - 1 && x.abs() < 1.3 {
+                    v = v.max(self.ember(x));
+                }
+                if v < 0.04 {
                     continue;
+                }
+                let ch = RAMP[(v.powf(0.75) * 9.0).round().clamp(1.0, 9.0) as usize];
+                let color = match &paint {
+                    Some(p) => p.dim(tint(self.flame_color(v), p), 0.55 + 0.45 * v),
+                    None if v > 0.6 => status(Level::Alert),
+                    None => status(Level::Critical),
                 };
-                let at = |row: usize| self.grid[row * w + usize::from(i)];
-                match (&paint, half) {
-                    (Some(p), true) => {
-                        let (top, bottom) = (at(usize::from(j) * 2), at(usize::from(j) * 2 + 1));
-                        if top < 0.06 && bottom < 0.06 {
-                            continue;
-                        }
-                        let color = |v: f32| {
-                            if v < 0.06 {
-                                p.bg
-                            } else {
-                                p.bg.mix(alarm_tint(self.flame_color(v), p), (v * 1.6).min(1.0))
-                            }
-                        };
-                        cell.set_char('▀')
-                            .set_fg(to_tui(Color::Rgb(color(top))))
-                            .set_bg(to_tui(Color::Rgb(color(bottom))));
-                    }
-                    _ => {
-                        let v = at(usize::from(j));
-                        let ch = RAMP[((v * 1.35).clamp(0.0, 1.0) * 9.0).round() as usize];
-                        if ch == ' ' {
-                            continue;
-                        }
-                        let color = match &paint {
-                            Some(p) => p.dim(alarm_tint(self.flame_color(v), p), 0.45 + 0.55 * v),
-                            None if v > 0.55 => status(Level::Alert),
-                            None => status(Level::Critical),
-                        };
-                        cell.set_char(ch).set_fg(to_tui(color));
-                    }
+                if let Some(cell) = buf.cell_mut((area.x + i, area.y + j)) {
+                    cell.set_char(ch).set_fg(to_tui(color));
                 }
             }
         }
@@ -359,7 +335,7 @@ impl MoodWidget for Fire {
         }
 
         // The logs: /====X======X====\
-        let (x0, lw) = Fire::logs(usize::from(area.width));
+        let (x0, lw) = Fire::logs(usize::from(area.width), shape.half);
         let y = area.bottom() - 1;
         let wood = match &paint {
             Some(p) if self.level == Level::Down => Color::Rgb(p.muted),
@@ -378,6 +354,33 @@ impl MoodWidget for Fire {
             }
         }
     }
+}
+
+/// Smooth value noise in 0..1.
+fn noise(x: f32, y: f32) -> f32 {
+    let (xi, yi) = (x.floor(), y.floor());
+    let (fx, fy) = (x - xi, y - yi);
+    let h = |i: f32, j: f32| {
+        let n = (i * 127.1 + j * 311.7).sin() * 43_758.547;
+        n - n.floor()
+    };
+    let s = |v: f32| v * v * (3.0 - 2.0 * v);
+    let (sx, sy) = (s(fx), s(fy));
+    let top = h(xi, yi) + (h(xi + 1.0, yi) - h(xi, yi)) * sx;
+    let bottom = h(xi, yi + 1.0) + (h(xi + 1.0, yi + 1.0) - h(xi, yi + 1.0)) * sx;
+    top + (bottom - top) * sy
+}
+
+/// A few octaves of [`noise`], still in 0..1.
+fn fbm(x: f32, y: f32, octaves: u32) -> f32 {
+    let (mut sum, mut amp, mut norm, mut f) = (0.0, 1.0, 0.0, 1.0);
+    for _ in 0..octaves {
+        sum += noise(x * f, y * f) * amp;
+        norm += amp;
+        amp *= 0.5;
+        f *= 2.0;
+    }
+    sum / norm
 }
 
 #[cfg(test)]
@@ -413,7 +416,7 @@ mod tests {
         (fire, pic)
     }
 
-    /// How many rows from the bottom have flames in them.
+    /// How many rows above the logs have flames in them.
     fn flame_rows(pic: &str) -> usize {
         let lines: Vec<&str> = pic.lines().collect();
         lines[..lines.len() - 1]
@@ -442,6 +445,18 @@ mod tests {
         let low = flame_rows(&burn(&signals(Level::Calm, 0.05, 0.0, 0.0), 3.0).1);
         let high = flame_rows(&burn(&signals(Level::Calm, 1.0, 0.0, 0.0), 3.0).1);
         assert!(high > low + 3, "{low} vs {high}");
+    }
+
+    #[test]
+    fn the_flames_are_narrower_than_the_screen() {
+        let pic = burn(&signals(Level::Calm, 0.6, 0.0, 0.0), 2.0).1;
+        let widest = pic
+            .lines()
+            .take(20)
+            .map(|l| l.chars().filter(|c| "=+*#%@".contains(*c)).count())
+            .max()
+            .unwrap();
+        assert!(widest < 36, "{widest}\n{pic}");
     }
 
     #[test]

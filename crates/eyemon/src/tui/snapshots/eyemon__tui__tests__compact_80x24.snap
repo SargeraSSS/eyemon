@@ -25,4 +25,4 @@ expression: "screen(80, 24, &mut fixture())"
 │                                                                              │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- q quit   e eye   w skin   s sort   / filter   ? help   1-9 preset   n mute   ta
+ q quit   e view   w skin   s sort   / filter   ? help   1-9 preset   n mute   t

@@ -56,4 +56,4 @@ expression: "screen(200, 55, &mut fixture())"
 │                                                                                                                  ││                                                                                  │
 │                                                                                                                  ││                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────╯
- q quit   e eye   w skin   s sort   / filter   ? help   1-9 preset   n mute   h history
+ q quit   e view   w skin   s sort   / filter   ? help   1-9 preset   n mute   h history
