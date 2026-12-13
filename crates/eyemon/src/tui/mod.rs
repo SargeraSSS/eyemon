@@ -180,15 +180,17 @@ fn wide(buf: &mut Buffer, area: Rect, state: &mut State) {
     panels::network(buf, net, state);
     panels::events(buf, events, state);
 
+    // This machine plus every remote target, one row each, inside a border.
+    let targets_h = 3 + state.snap.targets.len() as u16;
     if state.ui.eye_mode == EyeMode::Hidden {
         let [targets, procs] =
-            Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(right);
+            Layout::vertical([Constraint::Length(targets_h), Constraint::Min(0)]).areas(right);
         panels::targets(buf, targets, state);
         panels::processes(buf, procs, state);
     } else {
         let [eye_area, targets, procs] = Layout::vertical([
             Constraint::Percentage(46),
-            Constraint::Length(3),
+            Constraint::Length(targets_h),
             Constraint::Min(6),
         ])
         .areas(right);
@@ -221,6 +223,7 @@ fn compact(buf: &mut Buffer, area: Rect, state: &mut State) {
         Detail::Memory => panels::memory(buf, detail, state),
         Detail::Network => panels::network(buf, detail, state),
         Detail::Events => panels::events(buf, detail, state),
+        Detail::Targets => panels::targets(buf, detail, state),
     }
 }
 
@@ -504,6 +507,76 @@ mod tests {
     #[test]
     fn wide_120x40() {
         insta::assert_snapshot!(screen(120, 40, &mut fixture()));
+    }
+
+    #[test]
+    fn targets_panel() {
+        use eyemon_core::preset::Preset;
+        use eyemon_core::reading::{DiskInfo, SourceMsg, SystemReading};
+        use eyemon_core::state::StateEngine;
+        use eyemon_core::target::{CheckResult, HostReading, Target, TargetUpdate};
+        use std::time::{Duration, Instant};
+
+        let p = Preset::default_preset();
+        let mut e = StateEngine::new(10, &p);
+        let t = Instant::now();
+        let sec = Duration::from_secs(5);
+        let web = e.add_target(Target::host("web-1", sec, &p));
+        let api = e.add_target(Target::check("api", sec, 1000, &p));
+        e.add_target(Target::host("nas", sec, &p));
+        let gib = 1u64 << 30;
+        for i in 0..2 {
+            e.on_msg(SourceMsg::Target {
+                index: web,
+                at: t + sec * i,
+                update: TargetUpdate::Host(Ok(HostReading {
+                    system: SystemReading {
+                        cpu_pct: 22.0,
+                        ram_total: 8 * gib,
+                        ram_used: 4 * gib,
+                        disks: vec![DiskInfo {
+                            mount: "/".into(),
+                            total: 100,
+                            used: 61,
+                        }],
+                        net_rx_bps: 2.4e6,
+                        net_tx_bps: 0.8e6,
+                        uptime_s: 41 * 86_400,
+                        ..SystemReading::default()
+                    },
+                    has_rates: i == 1,
+                    ..HostReading::default()
+                })),
+            });
+        }
+        for _ in 0..3 {
+            e.on_msg(SourceMsg::Target {
+                index: api,
+                at: t,
+                update: TargetUpdate::Check(CheckResult {
+                    ok: false,
+                    status: Some(502),
+                    latency_ms: 30.0,
+                    error: Some("HTTP 502".into()),
+                }),
+            });
+        }
+        let mut state = fixture();
+        state.snap = Arc::new(e.snapshot(t));
+        let area = Rect::new(0, 0, 100, 6);
+        let mut buf = Buffer::empty(area);
+        panels::targets(&mut buf, area, &state);
+        let text = (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        insta::assert_snapshot!(text);
     }
 
     #[test]

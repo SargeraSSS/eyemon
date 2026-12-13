@@ -58,6 +58,15 @@ impl Snapshot {
         self.history.get(&metric).map_or(&[], |h| h)
     }
 
+    /// The level of this machine alone, without remote targets.
+    pub fn local_level(&self) -> Level {
+        self.status
+            .values()
+            .map(|s| s.level)
+            .max()
+            .unwrap_or(Level::Calm)
+    }
+
     pub fn level_of(&self, metric: MetricId) -> Level {
         self.status.get(&metric).map_or(Level::Calm, |s| s.level)
     }
