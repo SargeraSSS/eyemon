@@ -359,7 +359,11 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
         note(Severity::Warn, format!("history is off: {e:#}"));
     }
     let (shader, shader_note) = crate::eye::shader(&preset.eye.shader);
-    for text in [preset_note, theme_note, shader_note].into_iter().flatten() {
+    for text in [preset_note, theme_note, shader_note]
+        .into_iter()
+        .flatten()
+        .chain(preset.notes())
+    {
         note(Severity::Warn, text);
     }
     let (presets, errors) = crate::presets::all(&paths.presets_dir);
@@ -367,12 +371,13 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
         note(Severity::Warn, format!("invalid preset {e}"));
     }
 
+    let frames_cfg = preset.frames();
     let mut pace = Pace::new(
-        opts.fps.unwrap_or(preset.eye.fps_max).clamp(1, 120),
-        preset.eye.fps_eco,
-        preset.eye.eco_cpu_pct,
+        opts.fps.unwrap_or(frames_cfg.fps_max).clamp(1, 120),
+        frames_cfg.fps_eco,
+        frames_cfg.eco_cpu_pct,
     );
-    let half_blocks = opts.half_blocks || preset.eye.half_blocks;
+    let half_blocks = opts.half_blocks || frames_cfg.half_blocks;
     let mut state = State {
         preset,
         mapping,
@@ -592,11 +597,8 @@ fn apply_preset(
     let _ = detection.send(preset.clone());
     let _ = notify.send(preset.notify.clone());
     if adaptive {
-        *pace = Pace::new(
-            preset.eye.fps_max,
-            preset.eye.fps_eco,
-            preset.eye.eco_cpu_pct,
-        );
+        let f = preset.frames();
+        *pace = Pace::new(f.fps_max, f.fps_eco, f.eco_cpu_pct);
         state.eco = false;
     }
     state.preset = preset;

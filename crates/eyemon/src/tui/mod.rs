@@ -100,15 +100,11 @@ fn mapping_caption(state: &State, sep: &str, eq: &str) -> String {
         MapSource::NetTotal => "net",
     };
     let m = &state.mapping;
-    [
-        ("pupil", m.pupil),
-        ("vessels", m.redness),
-        ("iris", m.iris_spin),
-    ]
-    .iter()
-    .map(|(part, src)| format!("{part}{eq}{}", name(*src)))
-    .collect::<Vec<_>>()
-    .join(sep)
+    [("pupil", m.load), ("vessels", m.memory), ("iris", m.flow)]
+        .iter()
+        .map(|(part, src)| format!("{part}{eq}{}", name(*src)))
+        .collect::<Vec<_>>()
+        .join(sep)
 }
 
 /// Keys, presets and where files live, over the dashboard.
