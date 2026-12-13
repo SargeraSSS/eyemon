@@ -41,6 +41,23 @@ SCRIPTS = {
         ],
     ),
     "zen": ("calm", [(0.5, False, "z"), (8.0, True, None)]),
+    # The skins through a storm, full screen: the calm eye, the fire calm,
+    # in alert (a slow api, sparks from the traffic) and out (the api is
+    # down), the bonsai dropping its leaves, and the closed eye.
+    "skins": (
+        "storm",
+        [
+            (1.0, False, "e"),
+            (3.0, True, "w"),
+            (5.0, True, None),
+            (9.0, False, None),
+            (4.0, True, None),
+            (10.0, False, None),
+            (5.0, True, "w"),
+            (6.0, True, "w"),
+            (3.0, True, None),
+        ],
+    ),
 }
 
 BASIC = [
