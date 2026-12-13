@@ -1,10 +1,9 @@
 ---
 source: crates/eyemon/src/tui/mod.rs
-assertion_line: 522
 expression: "screen(120, 40, &mut fixture())"
 ---
  eyemon testbox · preset balanced · theme solitude                                                     ● CALM  12:00:00
-╭ cpu ───────────────────────────────────────── 12 threads · 3.4 GHz ╮╭ mood · proto ──────────────────────────── calm ╮
+╭ cpu ───────────────────────────────────────── 12 threads · 3.4 GHz ╮╭ mood · eye ────────────────────────────── calm ╮
 │21%  load 1.12 0.98 0.85 · 88°C · fans 4100/4300 rpm · up 12d 4h    ││                     ......                     │
 │              ▁▁▂▃▃▃▃▂▂▁                      ▁▂▃▃▃▃▃▂▁▁            ││          ..::-::.-..    = ....::-::..          │
 │        ▁▁▃▄▆▇███████████▆▅▃▂▁          ▁▂▄▅▆███████████▇▅▄▃▁       ││      .:-:..     @@@@@@@@@@@@@@ =   ..:-:.      │
@@ -42,4 +41,4 @@ expression: "screen(120, 40, &mut fixture())"
 │                                                                    ││                                                │
 │                                                                    ││                                                │
 ╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
- q quit   e eye   s sort   / filter   ? help   1-9 preset   n mute   h history
+ q quit   e eye   w skin   s sort   / filter   ? help   1-9 preset   n mute   h history
