@@ -209,6 +209,7 @@ impl Detector {
                 subject: metric.key().to_owned(),
                 text: format!("unusual: {} (z {z:+.1})", fmt_value(metric, value)),
                 kind: EventKind::Anomaly { metric, z },
+                target: None,
             });
         } else if t.status.anomalous && held(t.under_since, hold / 2) {
             t.status.anomalous = false;
@@ -219,6 +220,7 @@ impl Detector {
                 subject: metric.key().to_owned(),
                 text: format!("usual again: {}", fmt_value(metric, value)),
                 kind: EventKind::AnomalyEnded { metric },
+                target: None,
             });
         } else if t.status.anomalous
             && t.anomalous_since.is_some_and(|since| {
@@ -238,6 +240,7 @@ impl Detector {
                 subject: metric.key().to_owned(),
                 text: format!("new normal: {}", fmt_value(metric, value)),
                 kind: EventKind::AnomalyEnded { metric },
+                target: None,
             });
         }
         // The baseline also waits while a deviation is still being held.
@@ -353,6 +356,7 @@ fn level_event(metric: MetricId, from: Level, to: Level, shown: f32, rule: &Reso
         subject: metric.key().to_owned(),
         text,
         kind: EventKind::Level { metric, from, to },
+        target: None,
     }
 }
 

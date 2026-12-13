@@ -167,6 +167,7 @@ mod tests {
                 SourceMsg::Sample { .. } => "sample",
                 SourceMsg::Failed { .. } => "failed",
                 SourceMsg::Unavailable { .. } => "unavailable",
+                SourceMsg::Target { .. } => "target",
             })
             .collect();
         assert_eq!(kinds, ["sample", "failed", "sample"]);

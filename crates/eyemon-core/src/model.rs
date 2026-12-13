@@ -189,6 +189,8 @@ pub struct Event {
     pub subject: String,
     pub text: String,
     pub kind: EventKind,
+    /// The remote target (`[[host]]` or `[[check]]`) it is about; `None` for this machine.
+    pub target: Option<std::sync::Arc<str>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -207,6 +209,11 @@ pub enum EventKind {
     AnomalyEnded {
         metric: MetricId,
     },
+    /// A remote target went down, came back, or (for checks) changed its level.
+    Target {
+        from: Level,
+        to: Level,
+    },
     /// A source changed its health.
     Source,
     /// Anything else (preset switched, theme reloaded, …).
@@ -221,6 +228,7 @@ impl Event {
             subject: subject.into(),
             text: text.into(),
             kind: EventKind::Note,
+            target: None,
         }
     }
 }

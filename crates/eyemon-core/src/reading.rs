@@ -61,6 +61,12 @@ pub enum SourceMsg {
         at: Instant,
         error: String,
     },
+    /// A remote target (by its index in the engine) reported.
+    Target {
+        index: usize,
+        at: Instant,
+        update: crate::target::TargetUpdate,
+    },
 }
 
 #[derive(Debug, Clone)]

@@ -36,6 +36,63 @@ pub struct Config {
     pub notifications: bool,
     pub log: LogConfig,
     pub gpu: GpuConfig,
+    /// Remote machines with `node_exporter` (`[[host]]`).
+    #[serde(rename = "host", skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<HostConfig>,
+    /// HTTP health checks (`[[check]]`).
+    #[serde(rename = "check", skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckConfig>,
+}
+
+/// A remote machine scraped from its `node_exporter`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostConfig {
+    /// Shown in the targets panel and in events.
+    pub name: String,
+    /// Host from `~/.ssh/config` (or `user@host`). eyemon opens
+    /// `ssh -N -L` to it and scrapes `node_exporter` through the tunnel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<String>,
+    /// Port of `node_exporter` on the remote side of the tunnel.
+    #[serde(default = "default_node_port")]
+    pub remote_port: u16,
+    /// Scrape this URL directly instead (no tunnel), e.g. on a LAN.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default = "default_host_interval")]
+    pub interval_s: u64,
+}
+
+/// An HTTP health check.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckConfig {
+    pub name: String,
+    pub url: String,
+    #[serde(default = "default_check_interval")]
+    pub interval_s: u64,
+    #[serde(default = "default_check_timeout")]
+    pub timeout_s: u64,
+    /// Slower answers count as a problem (alert).
+    #[serde(default = "default_slow_ms")]
+    pub slow_ms: u64,
+}
+
+fn default_node_port() -> u16 {
+    9100
+}
+fn default_host_interval() -> u64 {
+    5
+}
+fn default_check_interval() -> u64 {
+    30
+}
+fn default_check_timeout() -> u64 {
+    5
+}
+fn default_slow_ms() -> u64 {
+    1000
 }
 
 impl Default for Config {
@@ -48,6 +105,8 @@ impl Default for Config {
             notifications: true,
             log: LogConfig::default(),
             gpu: GpuConfig::default(),
+            hosts: Vec::new(),
+            checks: Vec::new(),
         }
     }
 }
@@ -220,6 +279,48 @@ impl Config {
             "log.max_total_mb",
             "must be at least 1",
         )?;
+        let mut names = std::collections::HashSet::new();
+        for h in &self.hosts {
+            check(!h.name.trim().is_empty(), "host.name", "must not be empty")?;
+            check(
+                names.insert(h.name.as_str()),
+                "host.name",
+                &format!("`{}` is used twice", h.name),
+            )?;
+            check(
+                h.ssh.is_some() != h.url.is_some(),
+                "host",
+                &format!("`{}` needs exactly one of `ssh` or `url`", h.name),
+            )?;
+            check(
+                (1..=3600).contains(&h.interval_s),
+                "host.interval_s",
+                "must be between 1 and 3600",
+            )?;
+        }
+        for c in &self.checks {
+            check(!c.name.trim().is_empty(), "check.name", "must not be empty")?;
+            check(
+                names.insert(c.name.as_str()),
+                "check.name",
+                &format!("`{}` is used twice", c.name),
+            )?;
+            check(
+                c.url.starts_with("http://") || c.url.starts_with("https://"),
+                "check.url",
+                &format!("`{}` must start with http:// or https://", c.url),
+            )?;
+            check(
+                (1..=3600).contains(&c.interval_s),
+                "check.interval_s",
+                "must be between 1 and 3600",
+            )?;
+            check(
+                (1..=60).contains(&c.timeout_s),
+                "check.timeout_s",
+                "must be between 1 and 60",
+            )?;
+        }
         Ok(())
     }
 
@@ -232,6 +333,57 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_and_checks() {
+        let c = Config::from_toml_str(
+            r#"
+            [[host]]
+            name = "vps"
+            ssh = "vps"
+
+            [[host]]
+            name = "nas"
+            url = "http://10.0.0.5:9100/metrics"
+            interval_s = 10
+
+            [[check]]
+            name = "api"
+            url = "https://example.com/health"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.hosts.len(), 2);
+        assert_eq!(c.hosts[0].remote_port, 9100);
+        assert_eq!(c.hosts[0].interval_s, 5);
+        assert_eq!(
+            c.hosts[1].url.as_deref(),
+            Some("http://10.0.0.5:9100/metrics")
+        );
+        assert_eq!(c.checks[0].interval_s, 30);
+        assert_eq!(c.checks[0].slow_ms, 1000);
+    }
+
+    #[test]
+    fn bad_targets_are_rejected() {
+        for (text, key) in [
+            ("[[host]]\nname = \"a\"\n", "host"),
+            (
+                "[[host]]\nname = \"a\"\nssh = \"a\"\nurl = \"http://a\"\n",
+                "host",
+            ),
+            (
+                "[[host]]\nname = \"a\"\nssh = \"a\"\n[[check]]\nname = \"a\"\nurl = \"http://a\"\n",
+                "check.name",
+            ),
+            ("[[check]]\nname = \"a\"\nurl = \"ftp://a\"\n", "check.url"),
+        ] {
+            match Config::from_toml_str(text) {
+                Err(ConfigError::Invalid { key: k, .. }) => assert_eq!(k, key, "{text}"),
+                other => panic!("{text}: {other:?}"),
+            }
+        }
+    }
 
     #[test]
     fn empty_file_gives_defaults() {

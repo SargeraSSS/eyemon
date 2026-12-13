@@ -106,6 +106,7 @@ mod tests {
             subject: metric.key().into(),
             text: String::new(),
             kind: EventKind::Level { metric, from, to },
+            target: None,
         }
     }
 

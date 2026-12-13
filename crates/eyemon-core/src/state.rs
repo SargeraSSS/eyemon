@@ -15,6 +15,7 @@ use crate::preset::Preset;
 use crate::reading::{
     GpuReading, ProcInfo, Reading, SensorReading, SourceId, SourceMsg, SystemReading, ZramReading,
 };
+use crate::target::{Target, TargetStatus};
 
 /// How many events the snapshot carries for the events panel.
 pub const RECENT_EVENTS: usize = 50;
@@ -38,8 +39,11 @@ pub struct Snapshot {
     pub level: Level,
     /// When `level` last changed.
     pub level_since: Option<Instant>,
-    /// The metric responsible for `level`, if it is not calm.
+    /// The metric responsible for `level`, if it is not calm and comes from this machine.
     pub worst: Option<MetricId>,
+    /// The remote target responsible for `level`, if one is worse than this machine.
+    pub worst_target: Option<usize>,
+    pub targets: Arc<[TargetStatus]>,
     pub status: BTreeMap<MetricId, MetricStatus>,
     /// 95th percentile of the total network rate over the history, bytes/s.
     pub net_scale_bps: f64,
@@ -106,6 +110,8 @@ pub struct StateEngine {
     level: Level,
     level_since: Option<Instant>,
     worst: Option<MetricId>,
+    worst_target: Option<usize>,
+    targets: Vec<Target>,
 }
 
 impl StateEngine {
@@ -128,7 +134,15 @@ impl StateEngine {
             level: Level::Calm,
             level_since: None,
             worst: None,
+            worst_target: None,
+            targets: Vec::new(),
         }
+    }
+
+    /// Adds a remote target; its messages carry the returned index.
+    pub fn add_target(&mut self, target: Target) -> usize {
+        self.targets.push(target);
+        self.targets.len() - 1
     }
 
     pub fn register(&mut self, source: SourceId, interval: Duration) {
@@ -172,21 +186,43 @@ impl StateEngine {
                 self.health.failed(source, error);
                 Vec::new()
             }
+            SourceMsg::Target { index, at, update } => {
+                let Some(target) = self.targets.get_mut(index) else {
+                    return Vec::new();
+                };
+                let events = target.on_update(update, at);
+                self.update_level(at);
+                for e in &events {
+                    self.push_event(e.clone());
+                }
+                events
+            }
         }
     }
 
     fn update_level(&mut self, at: Instant) {
-        let (level, worst) = self.detector.worst();
+        let (mut level, mut worst) = self.detector.worst();
+        let mut worst_target = None;
+        for (i, t) in self.targets.iter().enumerate() {
+            let l = t.status().level;
+            if l > level {
+                (level, worst, worst_target) = (l, None, Some(i));
+            }
+        }
         if level != self.level {
             self.level_since = Some(at);
         }
         self.level = level;
         self.worst = worst;
+        self.worst_target = worst_target;
     }
 
     /// Switches detection parameters (a new preset); history and levels stay.
     pub fn set_preset(&mut self, preset: &Preset) {
         self.detector.set_preset(preset);
+        for t in &mut self.targets {
+            t.set_preset(preset);
+        }
         self.update_level(Instant::now());
     }
 
@@ -304,8 +340,13 @@ impl StateEngine {
                 subject: source.label().to_owned(),
                 text,
                 kind: EventKind::Source,
+                target: None,
             });
         }
+        for t in &mut self.targets {
+            events.extend(t.check_silence(now));
+        }
+        self.update_level(now);
         for e in &events {
             self.push_event(e.clone());
         }
@@ -333,6 +374,8 @@ impl StateEngine {
             level: self.level,
             level_since: self.level_since,
             worst: self.worst,
+            worst_target: self.worst_target,
+            targets: self.targets.iter().map(Target::status).collect(),
             status: self.detector.statuses(),
             net_scale_bps,
         }
@@ -375,6 +418,31 @@ mod tests {
             ram_used: 40,
             ..SystemReading::default()
         })
+    }
+
+    #[test]
+    fn a_down_target_is_the_worst_state() {
+        use crate::target::TargetUpdate;
+        let mut e = StateEngine::new(10, &Preset::default_preset());
+        let t = Instant::now();
+        let i = e.add_target(Target::host(
+            "vps",
+            Duration::from_secs(5),
+            &Preset::default_preset(),
+        ));
+        for _ in 0..crate::target::DOWN_AFTER {
+            e.on_msg(SourceMsg::Target {
+                index: i,
+                at: t,
+                update: TargetUpdate::Host(Err("refused".into())),
+            });
+        }
+        let s = e.snapshot(t);
+        assert_eq!(s.level, Level::Down);
+        assert_eq!(s.worst_target, Some(i));
+        assert_eq!(s.worst, None);
+        assert_eq!(s.targets[0].reason, "refused");
+        assert_eq!(s.events.last().unwrap().subject, "vps");
     }
 
     #[test]
