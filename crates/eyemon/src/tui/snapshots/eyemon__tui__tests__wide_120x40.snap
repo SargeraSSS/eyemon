@@ -1,5 +1,6 @@
 ---
 source: crates/eyemon/src/tui/mod.rs
+assertion_line: 522
 expression: "screen(120, 40, &mut fixture())"
 ---
  eyemon testbox · preset balanced · theme solitude                                                     ● CALM  12:00:00
@@ -41,4 +42,4 @@ expression: "screen(120, 40, &mut fixture())"
 │                                                                    ││                                                │
 │                                                                    ││                                                │
 ╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
- q quit   e eye   s sort   / filter   ? help   1-9 preset   n mute
+ q quit   e eye   s sort   / filter   ? help   1-9 preset   n mute   h history

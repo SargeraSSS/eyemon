@@ -252,6 +252,7 @@ fn print_paths(
     println!("config   {} ({config_note})", config_path.display());
     println!("presets  {}", paths.presets_dir.display());
     println!("logs     {}", paths.state_dir.display());
+    println!("history  {}", paths.state_dir.join(history::FILE).display());
     println!("theme    {theme}");
 }
 

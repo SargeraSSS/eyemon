@@ -9,8 +9,7 @@ use eyemon_core::detect::fmt_value;
 use eyemon_core::model::MetricId;
 use eyemon_core::target::fmt_ms;
 
-use crate::history::{LATENCY_MS, LOCAL, Point, Store, StoredEvent, UP};
-use crate::tui::widgets::sparkline;
+use crate::history::{LATENCY_MS, LOCAL, Point, Store, StoredEvent, UP, chart, columns};
 
 /// Columns of the little charts.
 const CHART: usize = 40;
@@ -68,7 +67,7 @@ pub fn parse_span(s: &str) -> Result<Duration> {
 }
 
 /// A value as people read it.
-fn show(metric: &str, v: f64) -> String {
+pub fn show(metric: &str, v: f64) -> String {
     match MetricId::from_key(metric) {
         Some(m) => fmt_value(m, v as f32),
         None if metric == LATENCY_MS => fmt_ms(v as f32),
@@ -77,7 +76,7 @@ fn show(metric: &str, v: f64) -> String {
     }
 }
 
-fn label(metric: &str) -> String {
+pub fn label(metric: &str) -> String {
     match MetricId::from_key(metric) {
         Some(m) => m.label().to_owned(),
         None if metric == LATENCY_MS => "latency".to_owned(),
@@ -86,7 +85,7 @@ fn label(metric: &str) -> String {
 }
 
 /// The chart scale of a metric: its natural scale, or the largest value seen.
-fn scale(metric: &str, points: &[&Point]) -> f32 {
+pub fn scale(metric: &str, points: &[&Point]) -> f32 {
     let seen = points.iter().map(|p| p.max).fold(0.0, f64::max) as f32;
     match MetricId::from_key(metric) {
         Some(m) if !m.is_rate() => m.scale(),
@@ -137,7 +136,6 @@ pub fn render(
             .or_default()
             .push(p);
     }
-    let span = (t - f).max(60);
     for (target, metrics) in &by {
         let title = if *target == LOCAL {
             format!("{host} (this machine)")
@@ -161,32 +159,7 @@ pub fn render(
             let min = pts.iter().map(|p| p.avg).fold(f64::INFINITY, f64::min);
             let max = pts.iter().map(|p| p.max).fold(f64::NEG_INFINITY, f64::max);
             let avg = pts.iter().map(|p| p.avg).sum::<f64>() / pts.len() as f64;
-            // The worst value in each column of the chart.
-            let mut cols = vec![f32::NAN; CHART];
-            let col = |t: i64| ((t - f) * CHART as i64 / span).clamp(0, CHART as i64 - 1) as usize;
-            for p in pts {
-                // A minute covers every column it overlaps.
-                let (a, b) = (col(p.minute), col(p.minute + 59));
-                for c in &mut cols[a..=b.max(a)] {
-                    *c = if c.is_nan() {
-                        p.max as f32
-                    } else {
-                        c.max(p.max as f32)
-                    };
-                }
-            }
-            let chart: String = sparkline(
-                &cols
-                    .iter()
-                    .map(|v| if v.is_nan() { 0.0 } else { *v })
-                    .collect::<Vec<_>>(),
-                CHART,
-                scale(metric, pts),
-            )
-            .chars()
-            .zip(&cols)
-            .map(|(ch, v)| if v.is_nan() { ' ' } else { ch })
-            .collect();
+            let chart = chart(&columns(pts, f, t, 60, CHART), scale(metric, pts));
             let _ = writeln!(
                 out,
                 "  {:<24} {:>10} {:>10} {:>10}  {chart}",
@@ -208,7 +181,7 @@ pub fn render(
     Ok(out)
 }
 
-fn event_line(e: &StoredEvent, same_day: bool) -> String {
+pub fn event_line(e: &StoredEvent, same_day: bool) -> String {
     let at = Local
         .timestamp_millis_opt(e.at_ms)
         .single()

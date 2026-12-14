@@ -66,15 +66,16 @@ impl Store {
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA busy_timeout = 2000;
+             -- Time first: every read is a time range, and no second index
+             -- is needed (about 1 MB a day for this machine).
              CREATE TABLE IF NOT EXISTS samples (
+                 minute INTEGER NOT NULL,
                  target TEXT NOT NULL,
                  metric TEXT NOT NULL,
-                 minute INTEGER NOT NULL,
                  avg REAL NOT NULL,
                  max REAL NOT NULL,
-                 PRIMARY KEY (target, metric, minute)
+                 PRIMARY KEY (minute, target, metric)
              ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS samples_minute ON samples (minute);
              CREATE TABLE IF NOT EXISTS events (
                  at_ms INTEGER NOT NULL,
                  severity TEXT NOT NULL,
@@ -92,11 +93,11 @@ impl Store {
         let tx = self.conn.transaction()?;
         {
             let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO samples (target, metric, minute, avg, max)
+                "INSERT OR REPLACE INTO samples (minute, target, metric, avg, max)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
             for p in points {
-                stmt.execute(params![p.target, p.metric, p.minute, p.avg, p.max])?;
+                stmt.execute(params![p.minute, p.target, p.metric, p.avg, p.max])?;
             }
         }
         tx.commit()?;
@@ -154,6 +155,28 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Like [`Store::points`], merged into `step`-second buckets (mean of the
+    /// means, max of the maxes), so a week stays a few thousand rows.
+    pub fn points_every(&self, from: i64, to: i64, step: i64) -> Result<Vec<Point>> {
+        let step = step.max(60);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT (minute / ?3) * ?3 AS b, target, metric, AVG(avg), MAX(max) FROM samples
+             WHERE minute >= ?1 AND minute < ?2
+             GROUP BY target, metric, b
+             ORDER BY target, metric, b",
+        )?;
+        let rows = stmt.query_map([from, to, step], |r| {
+            Ok(Point {
+                minute: r.get(0)?,
+                target: r.get(1)?,
+                metric: r.get(2)?,
+                avg: r.get(3)?,
+                max: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Events in `[from, to)` (unix seconds), oldest first.
     pub fn events(&self, from: i64, to: i64) -> Result<Vec<StoredEvent>> {
         let mut stmt = self.conn.prepare_cached(
@@ -178,6 +201,39 @@ impl Store {
             .conn
             .query_row("SELECT MIN(minute) FROM samples", [], |r| r.get(0))?)
     }
+}
+
+/// The worst (max) value per column when `[from, to)` is split into `n`
+/// columns; `None` where nothing was recorded. A point covers `step` seconds
+/// and every column it overlaps.
+pub fn columns(points: &[&Point], from: i64, to: i64, step: i64, n: usize) -> Vec<Option<f32>> {
+    let mut cols = vec![None; n];
+    if n == 0 || to <= from {
+        return cols;
+    }
+    let span = to - from;
+    let col = |t: i64| ((t - from) * n as i64 / span).clamp(0, n as i64 - 1) as usize;
+    for p in points {
+        if p.minute + step <= from || p.minute >= to {
+            continue;
+        }
+        let (a, b) = (col(p.minute), col(p.minute + step - 1));
+        for c in &mut cols[a..=b.max(a)] {
+            let v = p.max as f32;
+            *c = Some(c.map_or(v, |old: f32| old.max(v)));
+        }
+    }
+    cols
+}
+
+/// Sparkline of [`columns`], blank where there is no data.
+pub fn chart(cols: &[Option<f32>], max: f32) -> String {
+    let filled: Vec<f32> = cols.iter().map(|c| c.unwrap_or(0.0)).collect();
+    crate::tui::widgets::sparkline(&filled, cols.len(), max)
+        .chars()
+        .zip(cols)
+        .map(|(ch, c)| if c.is_some() { ch } else { ' ' })
+        .collect()
 }
 
 fn unix_ms(t: SystemTime) -> i64 {
@@ -271,32 +327,48 @@ impl Minute {
     }
 }
 
-/// Records snapshots and events until the app exits.
+/// The running history writer; [`Recorder::finish`] keeps the last, partial minute.
+pub struct Recorder {
+    stop: std::sync::mpsc::Sender<()>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+impl Recorder {
+    /// Writes what is pending and waits for the writer (briefly).
+    pub fn finish(self) {
+        let _ = self.stop.send(());
+        let _ = self.handle.join();
+    }
+}
+
+/// Records snapshots and events until [`Recorder::finish`] or the app exits.
 pub fn spawn(
     path: &Path,
     days: u32,
     snaps: watch::Receiver<Arc<Snapshot>>,
     mut events: broadcast::Receiver<Event>,
-) -> Result<()> {
+) -> Result<Recorder> {
     let mut store = Store::open(path)?;
     let keep = i64::from(days) * 86_400;
     let removed = store.prune(unix_now() - keep)?;
     tracing::info!(path = %path.display(), removed, "history opened");
-    std::thread::Builder::new()
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let handle = std::thread::Builder::new()
         .name("eyemon-history".into())
         .spawn(move || {
             let mut minute = Minute::default();
             let mut last_prune = unix_now();
             loop {
-                std::thread::sleep(Duration::from_secs(1));
+                let last = !matches!(
+                    stopped.recv_timeout(Duration::from_secs(1)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) || snaps.has_changed().is_err();
                 let now = unix_now();
-                if snaps.has_changed().is_err() {
-                    // The app is gone: keep what this minute had.
-                    let _ = store.write_points(&minute.finish());
-                    break;
-                }
                 let snap = snaps.borrow().clone();
-                let done = minute.add(now, values(&snap));
+                let mut done = minute.add(now, values(&snap));
+                if last {
+                    done.extend(minute.finish());
+                }
                 if !done.is_empty()
                     && let Err(e) = store.write_points(&done)
                 {
@@ -315,6 +387,9 @@ pub fn spawn(
                 {
                     tracing::warn!(error = %e, "cannot write events to history");
                 }
+                if last {
+                    break;
+                }
                 if now - last_prune >= 3600 {
                     last_prune = now;
                     if let Err(e) = store.prune(now - keep) {
@@ -324,7 +399,7 @@ pub fn spawn(
             }
         })
         .context("cannot start the history writer")?;
-    Ok(())
+    Ok(Recorder { stop, handle })
 }
 
 #[cfg(test)]
@@ -381,6 +456,19 @@ mod tests {
         assert_eq!(events[0].target, "vps");
         assert_eq!(events[0].severity, "WARN");
         assert_eq!(s.first_minute().unwrap(), Some(60));
+
+        let merged = s.points_every(0, 1000, 120).unwrap();
+        assert_eq!(
+            merged.len(),
+            2,
+            "60 and 120 fall in different 2-minute buckets"
+        );
+        let merged = s.points_every(0, 1000, 600).unwrap();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].avg, 6.5);
+        assert_eq!(merged[0].max, 8.0);
+        let cols = columns(&merged.iter().collect::<Vec<_>>(), 0, 1200, 600, 4);
+        assert_eq!(cols, vec![Some(8.0), Some(8.0), None, None]);
 
         assert_eq!(s.prune(100).unwrap(), 1);
         assert_eq!(s.points(0, 1000).unwrap().len(), 1);

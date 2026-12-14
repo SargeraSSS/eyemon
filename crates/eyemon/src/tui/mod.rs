@@ -4,6 +4,7 @@
 //! reference; narrow ones get the eye, one-line summaries and one detail panel
 //! at a time (cycled with Tab).
 
+mod history;
 pub mod panels;
 pub mod widgets;
 
@@ -62,6 +63,9 @@ pub fn render(buf: &mut Buffer, area: Rect, state: &mut State) {
     } else {
         compact(buf, body, state);
     }
+    if state.ui.history.is_some() {
+        history::draw(buf, body, state);
+    }
     if state.ui.help {
         draw_help(buf, body, state);
     }
@@ -105,6 +109,7 @@ fn draw_help(buf: &mut Buffer, area: Rect, state: &State) {
         key("tab", "next panel (narrow terminals)"),
         key("n", "mute / unmute desktop notifications"),
         key("1-9", "switch preset"),
+        key("h", "history: ←→ move, +/- zoom, tab machine, esc close"),
         key("?", "this help (any key closes)"),
         Line::raw(""),
         heading("presets"),
@@ -310,7 +315,13 @@ fn draw_footer(buf: &mut Buffer, area: Rect, state: &State) {
         spans.push(Span::styled(format!(" {k}"), key));
         spans.push(Span::styled(format!(" {l}  "), label));
     };
-    if state.ui.editing_filter {
+    if state.ui.history.is_some() {
+        add("←→", "move");
+        add("+-", "zoom");
+        add("end", "now");
+        add("tab", "machine");
+        add("esc", "back");
+    } else if state.ui.editing_filter {
         add("enter", "keep filter");
         add("esc", "clear filter");
     } else {
@@ -331,6 +342,7 @@ fn draw_footer(buf: &mut Buffer, area: Rect, state: &State) {
         if area.width < WIDE {
             add("tab", "panel");
         }
+        add("h", "history");
     }
     buf.set_line(area.x, area.y, &Line::from(spans), area.width);
 }
@@ -470,6 +482,7 @@ mod tests {
             eco: false,
             generation: 0,
             files: vec![("config", "~/.config/eyemon/config.toml".into())],
+            history_file: None,
             theme: Theme::from_omarchy_toml("solitude", SOLITUDE).unwrap(),
             shader: Box::new(ProtoEye::new()),
             mood: Mood::new(1),
@@ -611,6 +624,70 @@ mod tests {
             .collect();
         state.ui.help = true;
         insta::assert_snapshot!("help_120x40", screen(120, 40, &mut state));
+    }
+
+    /// Times depend on the local time zone, so this checks content, not a snapshot.
+    #[test]
+    fn history_screen() {
+        use crate::app::{HistoryData, HistoryView};
+        use crate::history::{Point, StoredEvent};
+        let end = 1_765_500_000 - 1_765_500_000 % 3600;
+        let mut points = Vec::new();
+        for i in 0..60 {
+            let minute = end - 3600 + i * 60;
+            let cpu = if (30..35).contains(&i) { 97.0 } else { 20.0 };
+            points.push(Point {
+                minute,
+                target: String::new(),
+                metric: "cpu_total".into(),
+                avg: cpu,
+                max: cpu,
+            });
+            points.push(Point {
+                minute,
+                target: "vps".into(),
+                metric: "up".into(),
+                avg: 1.0,
+                max: 1.0,
+            });
+        }
+        let events = vec![StoredEvent {
+            at_ms: (end - 1700) * 1000,
+            severity: "ERROR".into(),
+            target: String::new(),
+            subject: "cpu_total".into(),
+            text: "97% for 3m → critical".into(),
+        }];
+        let mut state = fixture();
+        state.ui.history = Some(HistoryView {
+            end: Some(end),
+            span: 0,
+            target: 0,
+            data: Some(Arc::new(HistoryData {
+                points,
+                events,
+                targets: vec![String::new(), "vps".into()],
+                error: None,
+            })),
+            loaded_at: end,
+        });
+        let text = screen(120, 40, &mut state);
+        assert!(text.contains("history"), "{text}");
+        assert!(text.contains("CPU"), "{text}");
+        assert!(text.contains("97.0%"), "worst value: {text}");
+        assert!(text.contains("█"), "the spike: {text}");
+        assert!(text.contains("events (1)"), "{text}");
+        assert!(text.contains("97% for 3m → critical"), "{text}");
+        assert!(text.contains("esc back"), "footer: {text}");
+
+        state.ui.history.as_mut().unwrap().target = 1;
+        let text = screen(120, 40, &mut state);
+        assert!(text.contains("vps ·"), "{text}");
+        assert!(text.contains("100%"), "{text}");
+        assert!(text.contains("events (0)"), "{text}");
+        for (w, h) in [(20, 5), (60, 10), (200, 55)] {
+            screen(w, h, &mut state);
+        }
     }
 
     /// The performance budget (PLAN.md, 10): a full 200×55 frame in < 4 ms.
