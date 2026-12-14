@@ -6,6 +6,7 @@
 //! failing source with exponential backoff and reports everything as
 //! [`SourceMsg`]s.
 
+pub mod agent;
 pub mod gpu;
 pub mod processes;
 pub mod prom;
