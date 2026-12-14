@@ -113,6 +113,13 @@ pub struct Measure {
     pub processes: Arc<[ProcInfo]>,
 }
 
+/// The sources the agent reads: system, processes and, if present, sensors.
+struct Sources {
+    system: Box<dyn Source>,
+    processes: Box<dyn Source>,
+    sensors: Option<Box<dyn Source>>,
+}
+
 /// Measures every `interval` while `clients` is above zero.
 fn spawn_sampler(
     interval: Duration,
@@ -122,8 +129,7 @@ fn spawn_sampler(
     std::thread::Builder::new()
         .name("eyemon-agent-sampler".into())
         .spawn(move || {
-            let mut sources: Option<(Box<dyn Source>, Box<dyn Source>, Option<Box<dyn Source>>)> =
-                None;
+            let mut sources: Option<Sources> = None;
             loop {
                 if clients.load(Ordering::Relaxed) == 0 {
                     // Nobody watches: drop the sources and their memory too.
@@ -140,7 +146,11 @@ fn spawn_sampler(
                             let sens = sensors::SensorSource::new(sensors::HWMON_ROOT, interval)
                                 .ok()
                                 .map(|s| Box::new(s) as Box<dyn Source>);
-                            sources = Some((Box::new(s), Box::new(p), sens));
+                            sources = Some(Sources {
+                                system: Box::new(s),
+                                processes: Box::new(p),
+                                sensors: sens,
+                            });
                         }
                         (Err(e), _) | (_, Err(e)) => {
                             tracing::error!(error = %e, "cannot start measuring");
@@ -149,7 +159,12 @@ fn spawn_sampler(
                         }
                     }
                 }
-                let Some((sys, procs, sens)) = sources.as_mut() else {
+                let Some(Sources {
+                    system: sys,
+                    processes: procs,
+                    sensors: sens,
+                }) = sources.as_mut()
+                else {
                     continue;
                 };
                 let system = match sys.sample() {
