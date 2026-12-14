@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/eyemon-core", "crates/eyemon-sources", "crates/eyemon"]
+members = [
+    "crates/eyemon-core",
+    "crates/eyemon-sources",
+    "crates/eyemon-proto",
+    "crates/eyemon-agent",
+    "crates/eyemon",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +17,7 @@ publish = false
 [workspace.dependencies]
 eyemon-core = { path = "crates/eyemon-core" }
 eyemon-sources = { path = "crates/eyemon-sources" }
+eyemon-proto = { path = "crates/eyemon-proto" }
 anyhow = "1"
 ratatui = "0.30"
 crossterm = { version = "0.29", features = ["event-stream"] }

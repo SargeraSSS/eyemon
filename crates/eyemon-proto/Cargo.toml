@@ -1,0 +1,20 @@
+[package]
+name = "eyemon-proto"
+description = "The eyemon agent protocol (gRPC)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+eyemon-core.workspace = true
+prost = "0.14"
+tonic = { version = "0.14", default-features = false, features = ["codegen", "transport", "tls-ring"] }
+tonic-prost = "0.14"
+
+[build-dependencies]
+protox = "0.10"
+tonic-prost-build = "0.14"
+
+[lints]
+workspace = true

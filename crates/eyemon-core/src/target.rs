@@ -42,6 +42,8 @@ pub struct HostReading {
     pub cpu_temp: Option<f32>,
     /// False on the first scrape: CPU, network and disk rates need two.
     pub has_rates: bool,
+    /// The busiest processes (from the agent; `node_exporter` has none).
+    pub processes: Arc<[crate::reading::ProcInfo]>,
 }
 
 /// One HTTP request of a health check.

@@ -1,0 +1,60 @@
+// The eyemon agent protocol. eyemon subscribes, the agent streams reports.
+syntax = "proto3";
+
+package eyemon.v1;
+
+service Agent {
+  // Streams one report every `interval_ms` until the client hangs up.
+  rpc Subscribe(SubscribeRequest) returns (stream Report);
+}
+
+message SubscribeRequest {
+  // 0 means the agent's default; values below 1000 are raised to 1000.
+  uint32 interval_ms = 1;
+  // How many processes to send, by CPU; 0 means none.
+  uint32 top_processes = 2;
+}
+
+message Report {
+  int64 unix_ms = 1;
+  string hostname = 2;
+  string agent_version = 3;
+
+  float cpu_pct = 4;
+  repeated float cores = 5;
+  uint32 freq_mhz = 6;
+  repeated double load = 7;
+  uint64 uptime_s = 8;
+
+  uint64 ram_total = 9;
+  uint64 ram_used = 10;
+  uint64 swap_total = 11;
+  uint64 swap_used = 12;
+
+  double net_rx_bps = 13;
+  double net_tx_bps = 14;
+  string net_iface = 15;
+
+  repeated Disk disks = 16;
+  double disk_read_bps = 17;
+  double disk_write_bps = 18;
+
+  optional float cpu_temp = 19;
+  repeated Process processes = 20;
+}
+
+message Disk {
+  string mount = 1;
+  uint64 total = 2;
+  uint64 used = 3;
+}
+
+message Process {
+  uint32 pid = 1;
+  string user = 2;
+  float cpu_pct = 3;
+  uint64 mem_bytes = 4;
+  float mem_pct = 5;
+  string name = 6;
+  string cmd = 7;
+}
