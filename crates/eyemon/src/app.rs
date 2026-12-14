@@ -191,6 +191,8 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
 
     let (preset_tx, preset_rx) = watch::channel(preset.clone());
     let eco_flag = Arc::new(AtomicBool::new(false));
+    // Subscribed before the sources start, so no early event is missed.
+    let history_events = events_tx.subscribe();
     let snapshots = spawn_state(
         &config,
         preset_rx,
@@ -199,11 +201,26 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
         events_tx.clone(),
     )?;
     spawn_daily_prune(paths.clone(), config.clone());
+    // A simulation must not end up in the history either.
+    let history_error = if config.history.enabled && opts.simulate.is_none() {
+        crate::history::spawn(
+            &paths.state_dir.join(crate::history::FILE),
+            config.history.days,
+            snapshots.clone(),
+            history_events,
+        )
+        .err()
+    } else {
+        None
+    };
     let (reload_tx, mut reloads) = mpsc::channel(4);
     crate::reload::spawn(paths.clone(), config.theme.clone(), reload_tx);
     let note = |severity, text: String| {
         let _ = events_tx.send(SysEvent::note(severity, "eyemon", text));
     };
+    if let Some(e) = history_error {
+        note(Severity::Warn, format!("history is off: {e:#}"));
+    }
     let (shader, shader_note) = crate::eye::shader(&preset.eye.shader);
     for text in [preset_note, theme_note, shader_note].into_iter().flatten() {
         note(Severity::Warn, text);

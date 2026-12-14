@@ -1,2 +1,2 @@
 # Keep in sync with workspace.package.rust-version.
-msrv = "1.85"
+msrv = "1.89"
