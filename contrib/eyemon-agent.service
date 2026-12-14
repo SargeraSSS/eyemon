@@ -1,0 +1,50 @@
+# eyemon-agent as a hardened systemd service.
+#
+#   sudo install -m755 eyemon-agent /usr/local/bin/
+#   sudo eyemon-agent init --host <how eyemon reaches this machine>
+#   sudo install -m644 eyemon-agent.service /etc/systemd/system/
+#   sudo systemctl enable --now eyemon-agent
+#
+# The key and token stay root-only in /etc/eyemon-agent; systemd hands copies
+# to the service (LoadCredential), which runs as a throwaway user.
+
+[Unit]
+Description=eyemon agent: streams system metrics to eyemon
+Documentation=https://github.com/SargeraSSS/eyemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/eyemon-agent serve --listen 0.0.0.0:7300
+LoadCredential=cert.pem:/etc/eyemon-agent/cert.pem
+LoadCredential=key.pem:/etc/eyemon-agent/key.pem
+LoadCredential=token:/etc/eyemon-agent/token
+Restart=on-failure
+RestartSec=5
+
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+# The agent measures every process, so /proc must stay visible.
+ProcSubset=all
+
+MemoryMax=64M
+CPUQuota=10%
+
+[Install]
+WantedBy=multi-user.target
