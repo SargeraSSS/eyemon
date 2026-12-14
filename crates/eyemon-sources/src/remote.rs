@@ -152,7 +152,13 @@ fn stderr_tail(child: &mut Child) -> Option<String> {
         })
 }
 
+/// Makes aws-lc the process-wide TLS crypto provider (ureq and tonic share it).
+pub fn install_crypto() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 fn agent(timeout: Duration) -> ureq::Agent {
+    install_crypto();
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)

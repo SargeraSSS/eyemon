@@ -9,8 +9,9 @@ publish.workspace = true
 [dependencies]
 eyemon-core.workspace = true
 prost = "0.14"
-tonic = { version = "0.14", default-features = false, features = ["codegen", "transport", "tls-ring"] }
+tonic = { version = "0.14", default-features = false, features = ["codegen", "transport", "tls-aws-lc"] }
 tonic-prost = "0.14"
+rustls.workspace = true
 
 [build-dependencies]
 protox = "0.10"
