@@ -42,6 +42,16 @@ pub fn draw(frame: &mut Frame<'_>, state: &mut State) {
 
 /// Draws the whole screen into `buf`; separate from [`draw`] for snapshot tests.
 pub fn render(buf: &mut Buffer, area: Rect, state: &mut State) {
+    state.eye_spot = None;
+    render_screen(buf, area, state);
+    // The terminal size completes where the eye is, for the cursor.
+    if let Some(spot) = &mut state.eye_spot {
+        spot.cols = area.width;
+        spot.rows = area.height;
+    }
+}
+
+fn render_screen(buf: &mut Buffer, area: Rect, state: &mut State) {
     let theme = &state.theme;
     ratatui::widgets::Widget::render(
         Block::new().style(Style::new().bg(to_tui(theme.bg)).fg(to_tui(theme.fg))),
@@ -264,6 +274,7 @@ fn draw_eye(buf: &mut Buffer, area: Rect, state: &mut State, framed: bool) {
     } else {
         area
     };
+    state.eye_spot = Some(eye_spot(inner, state.aspect));
     let view = EyeView {
         mood: &state.mood,
         theme: &state.theme,
@@ -272,6 +283,17 @@ fn draw_eye(buf: &mut Buffer, area: Rect, state: &mut State, framed: bool) {
         half_blocks: state.half_blocks,
     };
     eye::render(buf, inner, state.shader.as_mut(), &view);
+}
+
+/// Where an eye drawn in `area` is, in cells (the terminal size is filled in later).
+pub fn eye_spot(area: Rect, aspect: f32) -> crate::cursor::EyeSpot {
+    crate::cursor::EyeSpot {
+        cx: f32::from(area.x) + f32::from(area.width) / 2.0,
+        cy: f32::from(area.y) + f32::from(area.height) / 2.0,
+        radius: eye::Placement::new(area, aspect).radius(),
+        cols: 0,
+        rows: 0,
+    }
 }
 
 fn draw_header(buf: &mut Buffer, area: Rect, state: &State) {
@@ -507,6 +529,8 @@ mod tests {
             eco: false,
             game: false,
             wallpaper: false,
+            cursor: None,
+            eye_spot: None,
             generation: 0,
             files: vec![("config", "~/.config/eyemon/config.toml".into())],
             history_file: None,
@@ -718,6 +742,23 @@ mod tests {
         for (w, h) in [(20, 5), (60, 10), (200, 55)] {
             screen(w, h, &mut state);
         }
+    }
+
+    #[test]
+    fn the_drawn_eye_is_recorded_for_the_cursor() {
+        let mut state = fixture();
+        screen(120, 40, &mut state);
+        let spot = state.eye_spot.expect("the dashboard draws the eye");
+        assert_eq!((spot.cols, spot.rows), (120, 40));
+        // The mood panel is on the right in the wide layout.
+        assert!(spot.cx > 60.0 && spot.radius > 1.0, "{spot:?}");
+        state.ui.eye_mode = EyeMode::Hidden;
+        screen(120, 40, &mut state);
+        assert_eq!(state.eye_spot, None);
+        state.ui.zen = true;
+        screen(120, 40, &mut state);
+        let spot = state.eye_spot.expect("zen draws the eye");
+        assert!((spot.cx - 60.0).abs() < 1.0, "{spot:?}");
     }
 
     #[test]

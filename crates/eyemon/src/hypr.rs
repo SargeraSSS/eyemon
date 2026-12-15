@@ -25,30 +25,55 @@ const EVENTS: &[&str] = &[
 ];
 
 #[derive(Debug, Deserialize)]
-struct WorkspaceRef {
-    id: i64,
+pub(crate) struct WorkspaceRef {
+    pub id: i64,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Monitor {
-    active_workspace: WorkspaceRef,
+pub(crate) struct Monitor {
     #[serde(default)]
-    special_workspace: Option<WorkspaceRef>,
+    pub width: f64,
+    #[serde(default = "one")]
+    pub scale: f64,
+    pub active_workspace: WorkspaceRef,
+    #[serde(default)]
+    pub special_workspace: Option<WorkspaceRef>,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+impl Monitor {
+    /// Workspaces this monitor shows.
+    pub fn visible(&self) -> impl Iterator<Item = i64> + '_ {
+        std::iter::once(self.active_workspace.id).chain(
+            self.special_workspace
+                .as_ref()
+                .map(|w| w.id)
+                .filter(|id| *id != 0),
+        )
+    }
 }
 
 /// Bit of `fullscreen` for real fullscreen; 1 is only maximized.
 const FULLSCREEN: i64 = 2;
 
 #[derive(Debug, Deserialize)]
-struct Client {
+pub(crate) struct Client {
     #[serde(default)]
-    fullscreen: i64,
-    workspace: WorkspaceRef,
+    pub fullscreen: i64,
+    pub workspace: WorkspaceRef,
     #[serde(default)]
-    pid: i64,
+    pub pid: i64,
     #[serde(default)]
-    class: String,
+    pub class: String,
+    /// Position and size in layout pixels.
+    #[serde(default)]
+    pub at: [f64; 2],
+    #[serde(default)]
+    pub size: [f64; 2],
 }
 
 /// The fullscreen window someone is playing in, if any: on a workspace that a
@@ -56,17 +81,7 @@ struct Client {
 pub fn fullscreen_game(monitors: &str, clients: &str, ours: &[i64]) -> Option<String> {
     let monitors: Vec<Monitor> = serde_json::from_str(monitors).ok()?;
     let clients: Vec<Client> = serde_json::from_str(clients).ok()?;
-    let visible: Vec<i64> = monitors
-        .iter()
-        .flat_map(|m| {
-            std::iter::once(m.active_workspace.id).chain(
-                m.special_workspace
-                    .as_ref()
-                    .map(|w| w.id)
-                    .filter(|id| *id != 0),
-            )
-        })
-        .collect();
+    let visible: Vec<i64> = monitors.iter().flat_map(Monitor::visible).collect();
     clients
         .into_iter()
         .find(|c| {
@@ -78,7 +93,7 @@ pub fn fullscreen_game(monitors: &str, clients: &str, ours: &[i64]) -> Option<St
 }
 
 /// This process and its ancestors: the terminal eyemon runs in is one of them.
-fn ancestors() -> Vec<i64> {
+pub(crate) fn ancestors() -> Vec<i64> {
     let mut out = Vec::new();
     let mut pid = std::process::id() as i64;
     while pid > 1 && out.len() < 64 {
@@ -99,13 +114,13 @@ fn ancestors() -> Vec<i64> {
     out
 }
 
-fn socket_dir() -> Option<PathBuf> {
+pub(crate) fn socket_dir() -> Option<PathBuf> {
     let sig = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
     Some(PathBuf::from(runtime).join("hypr").join(sig))
 }
 
-fn query(dir: &std::path::Path, what: &str) -> std::io::Result<String> {
+pub(crate) fn query(dir: &std::path::Path, what: &str) -> std::io::Result<String> {
     let mut s = UnixStream::connect(dir.join(".socket.sock"))?;
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
     s.write_all(what.as_bytes())?;

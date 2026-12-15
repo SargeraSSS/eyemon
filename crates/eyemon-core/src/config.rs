@@ -38,6 +38,7 @@ pub struct Config {
     pub gpu: GpuConfig,
     pub history: HistoryConfig,
     pub zen: ZenConfig,
+    pub eye: EyeConfig,
     /// Remote machines with `node_exporter` (`[[host]]`).
     #[serde(rename = "host", skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<HostConfig>,
@@ -89,6 +90,22 @@ impl Default for HistoryConfig {
         Self {
             enabled: true,
             days: 30,
+        }
+    }
+}
+
+/// The eye, whatever the preset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EyeConfig {
+    /// On Hyprland, the calm eye looks at the mouse cursor while it moves.
+    pub follow_cursor: bool,
+}
+
+impl Default for EyeConfig {
+    fn default() -> Self {
+        Self {
+            follow_cursor: true,
         }
     }
 }
@@ -170,6 +187,7 @@ impl Default for Config {
             gpu: GpuConfig::default(),
             history: HistoryConfig::default(),
             zen: ZenConfig::default(),
+            eye: EyeConfig::default(),
             hosts: Vec::new(),
             checks: Vec::new(),
             agents: Vec::new(),

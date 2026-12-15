@@ -111,11 +111,12 @@ impl Scene {
     }
 
     /// The pupil follows a beat at once; the mood alone would smooth it away.
-    pub fn after_step(&self, mood: &mut Mood, monitored: &MoodTarget, dt: f32) {
+    /// `pupil_scale` narrows the pupil, e.g. when the cursor is over the eye.
+    pub fn after_step(&self, mood: &mut Mood, monitored: &MoodTarget, dt: f32, pupil_scale: f32) {
         if monitored.level >= Level::Alert {
             return;
         }
-        let to = 0.12 + 0.1 * self.kick + 0.05 * self.bass;
+        let to = (0.12 + 0.1 * self.kick + 0.05 * self.bass) * pupil_scale;
         ease(&mut mood.pupil, to, 10.0, dt);
     }
 }
