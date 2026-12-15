@@ -1,13 +1,13 @@
 # Maintainer: SargeraSSS <150746838+SargeraSSS@users.noreply.github.com>
 pkgbase=eyemon-git
 pkgname=(eyemon-git eyemon-agent-git)
-pkgver=0.1.0.r0.g0000000
+pkgver=0.1.0.r37.g83defc4
 pkgrel=1
 pkgdesc='Terminal system monitor with a living ASCII eye'
 arch=(x86_64 aarch64)
 url='https://github.com/SargeraSSS/eyemon'
 license=('MIT OR Apache-2.0')
-makedepends=(cargo git clang cmake)
+makedepends=(cargo git)
 options=(!lto)
 source=("eyemon::git+$url.git")
 sha256sums=(SKIP)
