@@ -69,7 +69,11 @@ pub fn fullscreen_game(monitors: &str, clients: &str, ours: &[i64]) -> Option<St
         .collect();
     clients
         .into_iter()
-        .find(|c| c.fullscreen & FULLSCREEN != 0 && visible.contains(&c.workspace.id) && !ours.contains(&c.pid))
+        .find(|c| {
+            c.fullscreen & FULLSCREEN != 0
+                && visible.contains(&c.workspace.id)
+                && !ours.contains(&c.pid)
+        })
         .map(|c| c.class)
 }
 

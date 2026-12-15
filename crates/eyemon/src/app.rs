@@ -40,6 +40,11 @@ pub struct RunOptions {
     pub no_notify: bool,
     /// Replace real sources with a simulated scenario.
     pub simulate: Option<Scenario>,
+    /// Only the eye, for a window behind the desktop; no notifications or
+    /// history (the main instance does those).
+    pub wallpaper: bool,
+    /// Start in zen mode.
+    pub zen: bool,
 }
 
 /// How much room the eye gets.
@@ -235,6 +240,8 @@ pub struct State {
     pub eco: bool,
     /// Another window is fullscreen, e.g. a game (Hyprland).
     pub game: bool,
+    /// Only the eye: no header, footer or panels.
+    pub wallpaper: bool,
     /// Bumped on every change that is not in the snapshot (keys, reloads,
     /// resizes): with the eye hidden, frames are drawn only when something changed.
     pub generation: u64,
@@ -297,7 +304,9 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     if opts.simulate.is_none() {
         spawn_journal(paths.state_dir.clone(), events_tx.subscribe())?;
     }
-    let notify_on = Arc::new(AtomicBool::new(config.notifications && !opts.no_notify));
+    let notify_on = Arc::new(AtomicBool::new(
+        config.notifications && !opts.no_notify && !opts.wallpaper,
+    ));
     let (notify_tx, notify_rx) = watch::channel(preset.notify.clone());
     crate::notifier::spawn(
         events_tx.subscribe(),
@@ -322,19 +331,20 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     )?;
     spawn_daily_prune(paths.clone(), config.clone());
     // A simulation must not end up in the history either.
-    let (recorder, history_error) = if config.history.enabled && opts.simulate.is_none() {
-        match crate::history::spawn(
-            &paths.state_dir.join(crate::history::FILE),
-            config.history.days,
-            snapshots.clone(),
-            history_events,
-        ) {
-            Ok(r) => (Some(r), None),
-            Err(e) => (None, Some(e)),
-        }
-    } else {
-        (None, None)
-    };
+    let (recorder, history_error) =
+        if config.history.enabled && opts.simulate.is_none() && !opts.wallpaper {
+            match crate::history::spawn(
+                &paths.state_dir.join(crate::history::FILE),
+                config.history.days,
+                snapshots.clone(),
+                history_events,
+            ) {
+                Ok(r) => (Some(r), None),
+                Err(e) => (None, Some(e)),
+            }
+        } else {
+            (None, None)
+        };
     let (reload_tx, mut reloads) = mpsc::channel(4);
     crate::reload::spawn(paths.clone(), config.theme.clone(), reload_tx);
     let note = |severity, text: String| {
@@ -371,7 +381,7 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
             ("presets", home_relative(&paths.presets_dir)),
             ("logs", home_relative(&paths.state_dir)),
         ],
-        history_file: (config.history.enabled && opts.simulate.is_none())
+        history_file: (config.history.enabled && opts.simulate.is_none() && !opts.wallpaper)
             .then(|| paths.state_dir.join(crate::history::FILE)),
         zen: crate::zen::Scene::default(),
         zen_audio: config.zen.audio,
@@ -380,7 +390,16 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
         shader,
         mood: Mood::new(seed()),
         snap: snapshots.borrow().clone(),
-        ui: Ui::default(),
+        ui: Ui {
+            eye_mode: if opts.wallpaper {
+                EyeMode::Full
+            } else {
+                EyeMode::default()
+            },
+            zen: opts.zen,
+            ..Ui::default()
+        },
+        wallpaper: opts.wallpaper,
         aspect: cell_aspect(),
         half_blocks,
         t: 0.0,
