@@ -300,8 +300,9 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     };
 
     let (events_tx, _) = broadcast::channel::<SysEvent>(64);
-    // A simulation must not leave fake incidents in the real journal.
-    if opts.simulate.is_none() {
+    // A simulation must not leave fake incidents in the real journal, and a
+    // wallpaper would write every event a second time next to the main eyemon.
+    if opts.simulate.is_none() && !opts.wallpaper {
         spawn_journal(paths.state_dir.clone(), events_tx.subscribe())?;
     }
     let notify_on = Arc::new(AtomicBool::new(
@@ -819,7 +820,9 @@ fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
             KeyCode::Left => view.end = Some(view.end.unwrap_or(now) - step),
             KeyCode::Right => {
                 let end = view.end.unwrap_or(now) + step;
-                view.end = (end < now).then_some(end);
+                // Back within a minute of now is live again: `now` moved on
+                // since the earlier key press.
+                view.end = (end + 60 < now).then_some(end);
             }
             KeyCode::End => view.end = None,
             KeyCode::Char('+') | KeyCode::Char('=') => view.span = view.span.saturating_sub(1),
@@ -966,6 +969,18 @@ mod tests {
         assert_eq!(handle_key(&mut ui, key(KeyCode::Char('q'))), Flow::Quit);
         handle_key(&mut ui, key(KeyCode::Esc));
         assert!(!ui.zen);
+    }
+
+    #[test]
+    fn history_right_returns_to_live_after_a_pause() {
+        let mut ui = Ui::default();
+        handle_key(&mut ui, key(KeyCode::Char('h')));
+        let now = crate::history::unix_now();
+        let v = ui.history.as_mut().unwrap();
+        // As if ← had been pressed 5 s ago.
+        v.end = Some(now - 5 - v.span_s() / 2);
+        handle_key(&mut ui, key(KeyCode::Right));
+        assert_eq!(ui.history.as_ref().unwrap().end, None);
     }
 
     #[test]

@@ -93,8 +93,13 @@ impl Store {
         let tx = self.conn.transaction()?;
         {
             let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO samples (minute, target, metric, avg, max)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                // A minute written twice (a restart within it, a clock step,
+                // two instances) is merged, so its peak is never lost.
+                "INSERT INTO samples (minute, target, metric, avg, max)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (minute, target, metric) DO UPDATE SET
+                     avg = (avg + excluded.avg) / 2,
+                     max = MAX(max, excluded.max)",
             )?;
             for p in points {
                 stmt.execute(params![p.minute, p.target, p.metric, p.avg, p.max])?;
@@ -441,8 +446,8 @@ mod tests {
         };
         s.write_points(&[p(60, "cpu_total", 5.0), p(120, "cpu_total", 7.0)])
             .unwrap();
-        // The same minute again replaces, it does not duplicate.
-        s.write_points(&[p(120, "cpu_total", 8.0)]).unwrap();
+        // The same minute again is merged: mean of both, the larger max.
+        s.write_points(&[p(120, "cpu_total", 9.0)]).unwrap();
         let mut e = Event::note(Severity::Warn, "cpu_temp", "hot");
         e.at = UNIX_EPOCH + Duration::from_secs(130);
         e.target = Some("vps".into());
@@ -450,7 +455,10 @@ mod tests {
 
         let points = s.points(0, 1000).unwrap();
         assert_eq!(points.len(), 2);
-        assert_eq!(points[1].avg, 8.0);
+        assert_eq!((points[1].avg, points[1].max), (8.0, 9.0));
+        // A later, calmer write of the same minute keeps the peak.
+        s.write_points(&[p(120, "cpu_total", 2.0)]).unwrap();
+        assert_eq!(s.points(0, 1000).unwrap()[1].max, 9.0);
         let events = s.events(100, 200).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].target, "vps");
@@ -465,10 +473,10 @@ mod tests {
         );
         let merged = s.points_every(0, 1000, 600).unwrap();
         assert_eq!(merged.len(), 1);
-        assert_eq!(merged[0].avg, 6.5);
-        assert_eq!(merged[0].max, 8.0);
+        assert_eq!(merged[0].avg, 5.0);
+        assert_eq!(merged[0].max, 9.0);
         let cols = columns(&merged.iter().collect::<Vec<_>>(), 0, 1200, 600, 4);
-        assert_eq!(cols, vec![Some(8.0), Some(8.0), None, None]);
+        assert_eq!(cols, vec![Some(9.0), Some(9.0), None, None]);
 
         assert_eq!(s.prune(100).unwrap(), 1);
         assert_eq!(s.points(0, 1000).unwrap().len(), 1);
