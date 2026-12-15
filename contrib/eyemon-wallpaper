@@ -11,13 +11,24 @@ set -euo pipefail
 
 CLASS=org.eyemon.wallpaper
 
+# The app launcher starts us with the session PATH, which often lacks
+# ~/.cargo/bin (where `cargo install` puts eyemon): look there too.
+EYEMON=$(command -v eyemon || true)
+cargo_bin=${CARGO_HOME:-$HOME/.cargo}/bin/eyemon
+[[ -z $EYEMON && -x $cargo_bin ]] && EYEMON=$cargo_bin
+if [[ -z $EYEMON ]]; then
+  notify-send -u critical eyemon "eyemon is not installed (not in PATH or ~/.cargo/bin)" 2>/dev/null || true
+  echo "eyemon is not installed (not in PATH or ~/.cargo/bin)" >&2
+  exit 1
+fi
+
 if hyprctl clients -j | jq -e --arg c "$CLASS" 'any(.[]; .class == $c)' >/dev/null; then
   exit 0
 fi
 
 if command -v omarchy-launch-tui >/dev/null; then
-  omarchy-launch-tui --app-id="$CLASS" eyemon --wallpaper "$@" >/dev/null 2>&1 &
+  omarchy-launch-tui --app-id="$CLASS" "$EYEMON" --wallpaper "$@" >/dev/null 2>&1 &
   disown
 else
-  setsid -f "${TERMINAL:-foot}" --app-id="$CLASS" -e eyemon --wallpaper "$@" >/dev/null 2>&1
+  setsid -f "${TERMINAL:-foot}" --app-id="$CLASS" -e "$EYEMON" --wallpaper "$@" >/dev/null 2>&1
 fi
