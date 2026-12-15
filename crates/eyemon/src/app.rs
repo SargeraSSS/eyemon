@@ -447,7 +447,12 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                 if state.ui.zen {
                     // Listen only while zen is open.
                     if state.zen_audio && state.audio.is_none() {
-                        state.audio = Some(eyemon_sources::audio::Capture::start());
+                        // A simulation plays its own beat instead of listening.
+                        state.audio = Some(if opts.simulate.is_some() {
+                            eyemon_sources::audio::Capture::demo()
+                        } else {
+                            eyemon_sources::audio::Capture::start()
+                        });
                     }
                     let frame = state.audio.as_ref().map(|a| a.frames.borrow().clone());
                     state.zen.update(frame.as_ref(), state.t, dt);
