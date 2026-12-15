@@ -1,0 +1,68 @@
+# Maintainer: SargeraSSS <150746838+SargeraSSS@users.noreply.github.com>
+pkgbase=eyemon-git
+pkgname=(eyemon-git eyemon-agent-git)
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc='Terminal system monitor with a living ASCII eye'
+arch=(x86_64 aarch64)
+url='https://github.com/SargeraSSS/eyemon'
+license=('MIT OR Apache-2.0')
+makedepends=(cargo git clang cmake)
+options=(!lto)
+source=("eyemon::git+$url.git")
+sha256sums=(SKIP)
+
+pkgver() {
+  cd eyemon
+  local version
+  version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+  printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd eyemon
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd eyemon
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p eyemon -p eyemon-agent
+}
+
+package_eyemon-git() {
+  pkgdesc='Terminal system monitor with a living ASCII eye'
+  depends=(gcc-libs glibc dbus)
+  optdepends=(
+    'pipewire: zen mode listens to what the system plays (pw-record)'
+    'libpulse: zen mode without PipeWire (parec)'
+    'openssh: remote hosts with node_exporter over SSH'
+    'jq: the eyemon-open and eyemon-wallpaper launchers'
+    'nvidia-utils: NVIDIA GPU metrics'
+  )
+  provides=(eyemon)
+  conflicts=(eyemon)
+
+  cd eyemon
+  install -Dm755 target/release/eyemon -t "$pkgdir/usr/bin"
+  install -Dm755 contrib/eyemon-open contrib/eyemon-wallpaper -t "$pkgdir/usr/bin"
+  install -Dm644 contrib/eyemon.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/eyemon"
+  install -Dm644 presets/*.toml -t "$pkgdir/usr/share/doc/eyemon/presets"
+  install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/$pkgname"
+}
+
+package_eyemon-agent-git() {
+  pkgdesc='Agent that streams system metrics to eyemon over gRPC and TLS'
+  depends=(gcc-libs glibc)
+  provides=(eyemon-agent)
+  conflicts=(eyemon-agent)
+
+  cd eyemon
+  install -Dm755 target/release/eyemon-agent -t "$pkgdir/usr/bin"
+  sed 's|/usr/local/bin/eyemon-agent|/usr/bin/eyemon-agent|' contrib/eyemon-agent.service |
+    install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/system/eyemon-agent.service"
+  install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

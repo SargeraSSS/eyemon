@@ -444,6 +444,12 @@ cargo run -p eyemon-sources --example dump   # one reading from every source
 cargo run -p eyemon-core --example theme_dump -- path/to/colors.toml
 ```
 
-The workspace has three crates: `eyemon-core` (pure logic: detection, mood,
+The workspace has five crates: `eyemon-core` (pure logic: detection, mood,
 colors, state), `eyemon-sources` (reading the system, one thread per source,
-restarted on failure) and `eyemon` (the terminal UI).
+restarted on failure; remote targets; audio), `eyemon-proto` (the agent's gRPC
+protocol), `eyemon-agent` (the agent) and `eyemon` (the terminal UI).
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
