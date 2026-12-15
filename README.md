@@ -39,6 +39,9 @@ processes are made up.
   per minute (mean and max) in SQLite for 30 days, with every event. `h` opens
   it in the monitor; `eyemon history --at "yesterday 03:00"` answers what
   happened at night.
+- **Zen.** `z` puts the eye to sleep under an aurora that follows whatever the
+  system plays: bass opens the eye and widens the pupil, beats send ripples,
+  mids light the aurora, highs the stars. A real alert still shows through.
 - **Cheap to run.** About 3 % of one core at 30 fps on a 200×55 terminal, and it
   slows the eye down to 8 fps while the machine is busy.
 
@@ -90,6 +93,7 @@ has no processes, eyemon stops polling for 20 s so it can fall asleep. Set
 | `1`–`9` | switch preset |
 | `n` | mute or unmute desktop notifications |
 | `h` | history: `←` `→` move, `+` `-` zoom (1 h to 7 days), `End` back to now, `Tab` next machine, `Esc` close |
+| `z` | zen: the eye follows the music; `z` or `Esc` leaves |
 | `?` | help: keys, presets and where the files are |
 
 ## Configuration
@@ -113,10 +117,21 @@ level = "info"             # technical log: error, warn, info, debug, trace
 [gpu]
 wake_dgpu = false          # poll a sleeping discrete GPU anyway
 
+[zen]
+audio = true               # listen to the system output while zen is open
+
 [history]
 enabled = true             # per-minute history in SQLite
 days = 30                  # older data is deleted (about 1 MB a day per machine)
 ```
+
+### Zen
+
+Zen listens to the monitor of the default output (what you hear, not the
+microphone) through `pw-record`, or `parec` without PipeWire. Sound is read only
+while zen is open, analysed in memory (a 2048-point FFT, bass/mid/high bands and
+beats) and never stored. With `zen.audio = false`, or without either program, the
+eye just breathes. Zen costs about 4 % of one core, `pw-record` included.
 
 ### History
 

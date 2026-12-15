@@ -11,6 +11,7 @@ mod presets;
 mod reload;
 mod theme;
 mod tui;
+mod zen;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

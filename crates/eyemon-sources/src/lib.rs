@@ -7,6 +7,7 @@
 //! [`SourceMsg`]s.
 
 pub mod agent;
+pub mod audio;
 pub mod gpu;
 pub mod processes;
 pub mod prom;

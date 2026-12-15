@@ -1,6 +1,6 @@
 ---
 source: crates/eyemon/src/tui/mod.rs
-assertion_line: 626
+assertion_line: 644
 expression: "screen(120, 40, &mut state)"
 ---
  eyemon testbox · preset balanced · theme solitude                                                     ● CALM  12:00:00
@@ -10,17 +10,17 @@ expression: "screen(120, 40, &mut state)"
 │        ▁▁▃▄▆▇███████████▆▅▃▂▁          ▁▂▄▅▆███████████▇▅▄▃▁       ││      .:-:..     @@@@@@@@@@@@@@ =   ..:-:.      │
 │▆▅▅▅▅▅▆▇██████████████████████▇▆▆▅▅▅▅▆▇███████████████████████▇▆▅▅▅▅││   .:::.   : @@@@..::::::::::..@@@@     .:::.   │
 │C0  ·······················    0%  C1  ██·····················    8%││ .::.      @@@::::::-*=*++#:::::::@@@      .::. │
-│C2  ████···················   16%  C3  ██████·················   24%││.::.     @@.::::::-#+-+=#==+*:::::::.@@     .::.│
-│C4  ███████···············╭ help ────────────────────────────────────────────────── eyemon ╮@@  #-+#::::::::.@@    .::│
-│C6  ███████████···········│ keys                                                           │    +-=*-:::::::.++    .::│
-│C8  ███████████████·······│   q        quit                                                │+-*=+==::::::.+++     .::.│
-│C10 ██████████████████····│   e        eye: normal → full screen → hidden                  │*+=#+::::..+++       .::. │
-╰──────────────────────────│   s        sort processes by CPU / RAM                         │....++++++        .:::.   │
-╭ gpu ─────────────────────│   /        filter processes (esc clears)                       │ ++           ..:-:.      │
-│1%  vram 3.0 GiB / 6.0 GiB│   tab      next panel (narrow terminals)                       │     ....::-::..          │
-│                 ▁▁▁▁     │   n        mute / unmute desktop notifications                 │.....                     │
-│           ▁▂▄▅▇██████▇▆▄▃│   1-9      switch preset                                       │M · iris net              │
-│▁▁▁▁▁▁▁▃▄▅▇███████████████│   h        history: ←→ move, +/- zoom, tab machine, esc close  │──────────────────────────╯
+│C2  ████··················╭ help ────────────────────────────────────────────────── eyemon ╮+=#==+*:::::::.@@     .::.│
+│C4  ███████···············│ keys                                                           │@@  #-+#::::::::.@@    .::│
+│C6  ███████████···········│   q        quit                                                │    +-=*-:::::::.++    .::│
+│C8  ███████████████·······│   e        eye: normal → full screen → hidden                  │+-*=+==::::::.+++     .::.│
+│C10 ██████████████████····│   s        sort processes by CPU / RAM                         │*+=#+::::..+++       .::. │
+╰──────────────────────────│   /        filter processes (esc clears)                       │....++++++        .:::.   │
+╭ gpu ─────────────────────│   tab      next panel (narrow terminals)                       │ ++           ..:-:.      │
+│1%  vram 3.0 GiB / 6.0 GiB│   n        mute / unmute desktop notifications                 │     ....::-::..          │
+│                 ▁▁▁▁     │   1-9      switch preset                                       │.....                     │
+│           ▁▂▄▅▇██████▇▆▄▃│   h        history: ←→ move, +/- zoom, tab machine, esc close  │M · iris net              │
+│▁▁▁▁▁▁▁▃▄▅▇███████████████│   z        zen: a sleepy eye that follows the music            │──────────────────────────╯
 ╰──────────────────────────│   ?        this help (any key closes)                          │─────────────── 1 machine ╮
 ╭ memory and disks ────────│                                                                │ all within thresholds    │
 │RAM   ████████████████████│ presets                                                        │──────────────────────────╯

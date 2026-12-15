@@ -114,6 +114,8 @@ pub struct Ui {
     pub help: bool,
     /// The history screen (`h`), when open.
     pub history: Option<HistoryView>,
+    /// Zen mode (`z`).
+    pub zen: bool,
 }
 
 /// Window sizes of the history screen, in seconds (`+`/`-`).
@@ -238,6 +240,10 @@ pub struct State {
     pub files: Vec<(&'static str, String)>,
     /// The history database, if history is on.
     pub history_file: Option<std::path::PathBuf>,
+    pub zen: crate::zen::Scene,
+    /// Listening while zen is open (`zen.audio`).
+    pub zen_audio: bool,
+    pub audio: Option<eyemon_sources::audio::Capture>,
     pub theme: Theme,
     pub shader: Box<dyn EyeShader>,
     pub mood: Mood,
@@ -362,6 +368,9 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
         ],
         history_file: (config.history.enabled && opts.simulate.is_none())
             .then(|| paths.state_dir.join(crate::history::FILE)),
+        zen: crate::zen::Scene::default(),
+        zen_audio: config.zen.audio,
+        audio: None,
         theme,
         shader,
         mood: Mood::new(seed()),
@@ -408,10 +417,29 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                     state.generation += 1;
                 }
                 let target = MoodTarget::from_snapshot(&state.snap, &state.mapping, now);
-                state.mood.step(&target, dt, state.t, motion);
+                if state.ui.zen {
+                    // Listen only while zen is open.
+                    if state.zen_audio && state.audio.is_none() {
+                        state.audio = Some(eyemon_sources::audio::Capture::start());
+                    }
+                    let frame = state.audio.as_ref().map(|a| a.frames.borrow().clone());
+                    state.zen.update(frame.as_ref(), state.t, dt);
+                    if !state.zen_audio {
+                        state.zen.silent_reason = Some("zen.audio = false".into());
+                    }
+                    let zen = state.zen.target(&target, state.t);
+                    state.mood.step(&zen, dt, state.t, motion);
+                    state.zen.after_step(&mut state.mood, &target, dt);
+                } else {
+                    state.audio = None;
+                    state.mood.step(&target, dt, state.t, motion);
+                }
                 // With the eye hidden, nothing moves between snapshots and clock ticks.
                 let key = (state.snap.seq, state.clock.clone(), state.generation);
-                if state.ui.eye_mode != EyeMode::Hidden || drawn.as_ref() != Some(&key) {
+                if state.ui.eye_mode != EyeMode::Hidden
+                    || state.ui.zen
+                    || drawn.as_ref() != Some(&key)
+                {
                     terminal.draw(|frame| tui::draw(frame, &mut state)).context("cannot draw")?;
                     drawn = Some(key);
                 }
@@ -737,6 +765,16 @@ fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
             Flow::Continue
         };
     }
+    if ui.zen {
+        match key.code {
+            KeyCode::Char('q') => return Flow::Quit,
+            KeyCode::Char('z') | KeyCode::Esc => ui.zen = false,
+            KeyCode::Char('n') => return Flow::ToggleNotify,
+            KeyCode::Char('?') | KeyCode::F(1) => ui.help = true,
+            _ => {}
+        }
+        return Flow::Continue;
+    }
     if let Some(view) = &mut ui.history {
         let now = crate::history::unix_now();
         let step = view.span_s() / 2;
@@ -792,6 +830,7 @@ fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
         KeyCode::Char('/') => ui.editing_filter = true,
         KeyCode::Char('n') => return Flow::ToggleNotify,
         KeyCode::Char('?') | KeyCode::F(1) => ui.help = true,
+        KeyCode::Char('z') => ui.zen = true,
         KeyCode::Char('h') => {
             ui.history = Some(HistoryView {
                 end: None,
@@ -876,6 +915,25 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn zen_keys() {
+        let mut ui = Ui::default();
+        handle_key(&mut ui, key(KeyCode::Char('z')));
+        assert!(ui.zen);
+        // Dashboard keys do nothing in zen; n and q still work.
+        handle_key(&mut ui, key(KeyCode::Char('e')));
+        handle_key(&mut ui, key(KeyCode::Char('h')));
+        assert_eq!(ui.eye_mode, EyeMode::default());
+        assert!(ui.history.is_none());
+        assert_eq!(
+            handle_key(&mut ui, key(KeyCode::Char('n'))),
+            Flow::ToggleNotify
+        );
+        assert_eq!(handle_key(&mut ui, key(KeyCode::Char('q'))), Flow::Quit);
+        handle_key(&mut ui, key(KeyCode::Esc));
+        assert!(!ui.zen);
     }
 
     #[test]

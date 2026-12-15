@@ -7,6 +7,7 @@
 mod history;
 pub mod panels;
 pub mod widgets;
+mod zen;
 
 use eyemon_core::color::Color;
 use eyemon_core::model::Level;
@@ -56,7 +57,9 @@ pub fn render(buf: &mut Buffer, area: Rect, state: &mut State) {
     draw_header(buf, header, state);
     draw_footer(buf, footer, state);
 
-    if state.ui.eye_mode == EyeMode::Full {
+    if state.ui.zen {
+        zen::draw(buf, body, state);
+    } else if state.ui.eye_mode == EyeMode::Full {
         draw_eye(buf, body, state, false);
     } else if area.width >= WIDE {
         wide(buf, body, state);
@@ -110,6 +113,7 @@ fn draw_help(buf: &mut Buffer, area: Rect, state: &State) {
         key("n", "mute / unmute desktop notifications"),
         key("1-9", "switch preset"),
         key("h", "history: ←→ move, +/- zoom, tab machine, esc close"),
+        key("z", "zen: a sleepy eye that follows the music"),
         key("?", "this help (any key closes)"),
         Line::raw(""),
         heading("presets"),
@@ -315,7 +319,18 @@ fn draw_footer(buf: &mut Buffer, area: Rect, state: &State) {
         spans.push(Span::styled(format!(" {k}"), key));
         spans.push(Span::styled(format!(" {l}  "), label));
     };
-    if state.ui.history.is_some() {
+    if state.ui.zen {
+        add("z", "leave zen");
+        add("q", "quit");
+        add(
+            "n",
+            if state.notify.load(std::sync::atomic::Ordering::Relaxed) {
+                "mute"
+            } else {
+                "unmute"
+            },
+        );
+    } else if state.ui.history.is_some() {
         add("←→", "move");
         add("+-", "zoom");
         add("end", "now");
@@ -483,6 +498,9 @@ mod tests {
             generation: 0,
             files: vec![("config", "~/.config/eyemon/config.toml".into())],
             history_file: None,
+            zen: crate::zen::Scene::default(),
+            zen_audio: false,
+            audio: None,
             theme: Theme::from_omarchy_toml("solitude", SOLITUDE).unwrap(),
             shader: Box::new(ProtoEye::new()),
             mood: Mood::new(1),
@@ -686,6 +704,47 @@ mod tests {
         assert!(text.contains("100%"), "{text}");
         assert!(text.contains("events (0)"), "{text}");
         for (w, h) in [(20, 5), (60, 10), (200, 55)] {
+            screen(w, h, &mut state);
+        }
+    }
+
+    #[test]
+    fn zen_scene() {
+        let mut state = fixture();
+        state.ui.zen = true;
+        state.zen.update(
+            Some(&eyemon_sources::audio::AudioFrame {
+                bass: 0.8,
+                mid: 0.6,
+                high: 0.4,
+                beats: 1,
+                beat: 0.9,
+                spectrum: (0..64).map(|i| 1.0 - i as f32 / 64.0).collect(),
+                source: "system audio (pw-record)".into(),
+                error: None,
+            }),
+            0.0,
+            0.5,
+        );
+        assert_eq!(state.zen.ripples.len(), 1);
+        let text = screen(120, 40, &mut state);
+        assert!(text.contains("zen · system audio (pw-record)"), "{text}");
+        assert!(text.contains("z leave zen"), "{text}");
+        let bottom = text.lines().rev().nth(1).unwrap();
+        assert!(bottom.starts_with('█'), "spectrum: {bottom}");
+        // The aurora lights the sky above the eye.
+        let sky: usize = text
+            .lines()
+            .skip(2)
+            .take(8)
+            .map(|l| l.chars().filter(|c| *c != ' ').count())
+            .sum();
+        assert!(sky > 50, "{text}");
+
+        state.zen.silent_reason = Some("no recorder (pw-record: not found)".into());
+        let text = screen(120, 40, &mut state);
+        assert!(text.contains("zen · silence: no recorder"), "{text}");
+        for (w, h) in [(1, 1), (10, 3), (30, 8), (200, 55)] {
             screen(w, h, &mut state);
         }
     }
