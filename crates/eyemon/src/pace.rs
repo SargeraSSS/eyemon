@@ -16,6 +16,8 @@ pub struct Pace {
     pub fps_eco: u32,
     pub threshold: f32,
     eco: bool,
+    /// A fullscreen game is running: eco regardless of the CPU.
+    game: bool,
     since: Option<Instant>,
 }
 
@@ -26,16 +28,32 @@ impl Pace {
             fps_eco: fps_eco.min(fps_max),
             threshold,
             eco: false,
+            game: false,
             since: None,
         }
     }
 
     pub fn eco(&self) -> bool {
-        self.eco
+        self.eco || self.game
+    }
+
+    pub fn game(&self) -> bool {
+        self.game
     }
 
     pub fn fps(&self) -> u32 {
-        if self.eco { self.fps_eco } else { self.fps_max }
+        if self.eco() {
+            self.fps_eco
+        } else {
+            self.fps_max
+        }
+    }
+
+    /// Sets whether a fullscreen game runs; returns true when the frame rate changed.
+    pub fn set_game(&mut self, game: bool) -> bool {
+        let before = self.fps();
+        self.game = game;
+        self.fps() != before
     }
 
     /// Feeds the current total CPU; returns true when the frame rate changed.
@@ -68,6 +86,24 @@ mod tests {
         (from..from + secs)
             .filter(|s| p.update(cpu, t0 + Duration::from_secs(*s)))
             .collect()
+    }
+
+    #[test]
+    fn a_game_forces_eco_and_releases_it() {
+        let mut p = Pace::new(30, 8, 85.0);
+        assert!(p.set_game(true));
+        assert!(p.eco() && p.game());
+        assert_eq!(p.fps(), 8);
+        assert!(!p.set_game(true));
+        assert!(p.set_game(false));
+        assert_eq!(p.fps(), 30);
+        // Already in eco from the CPU: the game changes nothing visible.
+        let t0 = Instant::now();
+        run(&mut p, t0, 0, 6, 95.0);
+        assert!(p.eco());
+        assert!(!p.set_game(true));
+        assert!(!p.set_game(false));
+        assert_eq!(p.fps(), 8);
     }
 
     #[test]

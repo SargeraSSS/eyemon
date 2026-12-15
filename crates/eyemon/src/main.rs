@@ -2,6 +2,7 @@ mod app;
 mod eye;
 mod history;
 mod history_report;
+mod hypr;
 mod journal;
 mod logs;
 mod notifier;

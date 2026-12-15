@@ -288,7 +288,9 @@ fn draw_header(buf: &mut Buffer, area: Rect, state: &State) {
     let clock = &state.clock;
     let level = state.snap.level;
     let mut flags = Vec::new();
-    if state.eco {
+    if state.game {
+        flags.push("fullscreen");
+    } else if state.eco {
         flags.push("eco");
     }
     if !state.notify.load(std::sync::atomic::Ordering::Relaxed) {
@@ -495,6 +497,7 @@ mod tests {
             presets: Vec::new(),
             notify: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             eco: false,
+            game: false,
             generation: 0,
             files: vec![("config", "~/.config/eyemon/config.toml".into())],
             history_file: None,
