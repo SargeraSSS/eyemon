@@ -6,100 +6,76 @@ before you read a single number.
 
 ![Calm, then the CPU overheats and the eye cries, then zen](assets/demo.gif)
 
-![Calm: everything within thresholds](assets/calm.png)
-
-| Overheating: the eye turns red and looks at the CPU | Full-screen eye (`e`) |
+| Overheating: the eye turns red and looks at the CPU | A remote check is down: the eye closes |
 | --- | --- |
-| ![CPU at 99 °C, critical](assets/critical.png) | ![The eye on the whole screen](assets/eye-full.png) |
+| ![CPU at 99 °C, critical](assets/critical.png) | ![The api check is down](assets/remote-down.png) |
 
-| A remote check is down: the eye closes | Network storm on the Tokyo Night theme |
+| Full-screen eye (`e`) | Network storm on the Tokyo Night theme |
 | --- | --- |
-| ![The api check is down](assets/remote-down.png) | ![Network storm on the Tokyo Night theme](assets/theme-tokyo-night.png) |
+| ![The eye on the whole screen](assets/eye-full.png) | ![Network storm on the Tokyo Night theme](assets/theme-tokyo-night.png) |
 
-All screenshots come from `eyemon --simulate`, so the host, the numbers and the
+Everything shown comes from `eyemon --simulate`: the host, the numbers and the
 processes are made up.
+
+## Install
+
+On Linux (made for Omarchy and Arch, works on any glibc distribution):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SargeraSSS/eyemon/main/install.sh | bash
+```
+
+This puts `eyemon`, its launchers `eyemon-open` and `eyemon-wallpaper` in
+`~/.local/bin` and adds eyemon to the app launcher, with no sudo. It downloads
+the latest [release](https://github.com/SargeraSSS/eyemon/releases) for x86_64
+or aarch64 and checks its SHA-256; where there is no release, or the binary does
+not run (glibc older than 2.35), it builds from source instead (Rust 1.89+,
+`git`, and the D-Bus library: `dbus` on Arch, `libdbus-1-dev` on Debian).
+At the end it prints a key binding and an autostart line for Hyprland.
+
+- **Update:** run the same command again.
+- **Remove:** `... | bash -s -- --uninstall`. Your config and history stay.
+- **Your config on another machine:**
+  `scp OLD-HOST:.config/eyemon/config.toml ~/.config/eyemon/` (it may hold agent
+  tokens, so copy it only to your own machines).
+- **A server to watch:** `... | bash -s -- --agent`, see [eyemon-agent](#eyemon-agent).
+
+Other ways: [`contrib/aur/PKGBUILD`](contrib/aur/PKGBUILD) builds `eyemon-git`
+and `eyemon-agent-git` (`cd contrib/aur && makepkg -si`), or
+`cargo install --git https://github.com/SargeraSSS/eyemon eyemon`.
+
+## What it does
 
 - **The eye shows the worst state.** Calm: slow breathing, idle glances.
   Alert and critical: the iris takes the status color, the eye opens wide,
   twitches when the CPU overheats, cries after ten seconds of critical, and looks
   at the panel that is in trouble.
 - **The panels show the numbers:** CPU and cores, GPU (NVIDIA), memory, swap,
-  zram, disks, network, processes, and an event log.
+  zram, disks, network, processes, remote machines and an event log.
 - **Two kinds of detection.** Absolute thresholds held for a while
   (`cpu_temp ≥ 90 °C for 20 s`) set the level and send desktop notifications.
   Deviations from your own baseline (an EWMA with a z-score) only go to the event
   log and the eye, never to notifications: a gaming laptop at 100 % CPU is normal.
-- **Colors follow the Omarchy theme**, live: switch the theme and the monitor
-  recolors within a second. Status colors keep fixed hues (green, amber, red),
-  with lightness adjusted for contrast on the current background.
-- **Remote machines and services.** Servers with `eyemon-agent` (a small gRPC
-  agent over TLS that also tells which process is busiest) or `node_exporter`
-  (through an SSH tunnel that eyemon opens itself), and HTTP health checks. Each
-  one gets a row with its level; a server that stops answering is `down`, and
-  the eye closes.
-- **History.** Every metric, of this machine and of every remote one, is kept
-  per minute (mean and max) in SQLite for 30 days, with every event. `h` opens
-  it in the monitor; `eyemon history --at "yesterday 03:00"` answers what
-  happened at night.
+- **Remote machines and services.** Servers with `eyemon-agent` (gRPC over TLS,
+  with their busiest processes) or `node_exporter` (through an SSH tunnel that
+  eyemon opens itself), and HTTP health checks. A server that stops answering is
+  `down`, and the eye closes.
+- **History.** Every metric of every machine, per minute, for 30 days, with
+  every event: `h` in the monitor, or `eyemon history --at "yesterday 03:00"`.
 - **It looks at you.** On Hyprland the calm eye follows the mouse cursor across
-  monitors while it moves, and narrows its pupil when the cursor is right over
-  it. An alert still wins: then it looks at the panel in trouble.
+  monitors while it moves, and narrows its pupil when the cursor is over it.
 - **Zen.** `z` puts the eye to sleep under an aurora that follows whatever the
-  system plays: bass opens the eye and widens the pupil, beats send ripples,
-  mids light the aurora, highs the stars. A real alert still shows through.
-- **Cheap to run.** About 3 % of one core at 30 fps on a 200×55 terminal, and it
-  slows the eye down to 8 fps while the machine is busy, or, on Hyprland, while
-  another window is fullscreen on any monitor (a game, a video; `fullscreen` in
-  the header).
+  system plays: bass opens the eye, beats send ripples, highs light the stars.
+- **Live wallpaper.** `--wallpaper` draws only the eye, to keep behind your
+  windows.
+- **Colors follow the Omarchy theme**, live. Status colors keep fixed hues
+  (green, amber, red) with lightness adjusted for contrast.
+- **Cheap to run.** About 3 % of one core at 30 fps on a 200×55 terminal. The
+  eye slows down to 8 fps while the machine is busy or another window is
+  fullscreen (a game, a video).
 
-Linux only for now.
-
-## Install
-
-**Arch Linux.** [`contrib/aur/PKGBUILD`](contrib/aur/PKGBUILD) builds
-`eyemon-git` (the monitor and its launchers) and `eyemon-agent-git` (the agent
-and its systemd unit) from the latest commit:
-
-```sh
-git clone https://github.com/SargeraSSS/eyemon && cd eyemon/contrib/aur
-makepkg -si
-```
-
-**Prebuilt binaries.** Each release has `eyemon` and `eyemon-agent` for x86_64
-and aarch64 Linux (glibc 2.35 or newer), with the contrib files and a SHA-256
-sum: see [Releases](https://github.com/SargeraSSS/eyemon/releases).
-
-**From source.** Rust 1.89 or newer, and the D-Bus library for notifications
-(`dbus` on Arch, `libdbus-1-dev` on Debian and Ubuntu).
-
-```sh
-cargo install --git https://github.com/SargeraSSS/eyemon eyemon
-eyemon
-```
-
-### App launcher (Hyprland)
-
-```sh
-install -m755 contrib/eyemon-open ~/.local/bin/
-sed 's/^Exec=eyemon-open$/Exec=eyemon-open eDP-1/' contrib/eyemon.desktop \
-  > ~/.local/share/applications/eyemon.desktop
-```
-
-eyemon then shows up in the app launcher. `eyemon-open` opens it in a terminal
-window, or focuses the window if eyemon is already open, so it never runs
-twice. The optional argument (`eDP-1` above, or `$EYEMON_MONITOR`) is the
-monitor the window moves to; leave it out to open on the focused one. It uses
-`omarchy-launch-tui` when present and `$TERMINAL` otherwise, and needs `jq`.
-Bind it to a key the same way: `eyemon-open eDP-1`.
-
-GPU data comes from NVML, which ships with the NVIDIA driver. Without an NVIDIA
-GPU the panel says so and everything else works.
-
-On hybrid laptops eyemon first checks whether the discrete GPU is awake
-(`/sys/bus/pci/devices/*/power/runtime_status`) and does not touch NVML while it
-sleeps, because asking NVML would wake it up and drain the battery. When the GPU
-has no processes, eyemon stops polling for 20 s so it can fall asleep. Set
-`gpu.wake_dgpu = true` to poll it anyway.
+An alert always wins: whatever the cursor, the music or the mode, the eye then
+shows the state of your machines.
 
 ## Keys
 
@@ -116,10 +92,42 @@ has no processes, eyemon stops polling for 20 s so it can fall asleep. Set
 | `z` | zen: the eye follows the music; `z` or `Esc` leaves |
 | `?` | help: keys, presets and where the files are |
 
+## Running it
+
+`eyemon` runs in any terminal. `eyemon-open [MONITOR]` (what the app launcher
+uses) opens it in a terminal window, or focuses that window if eyemon is
+already open, and moves it to `MONITOR` (`hyprctl monitors` lists the names).
+
+On Omarchy, a key in `~/.config/hypr/bindings.lua` and a start on the second
+screen in `~/.config/hypr/autostart.lua`:
+
+```lua
+o.bind("SUPER + SHIFT + M", "eyemon", "eyemon-open")
+o.exec_on_start("eyemon-open eDP-1")
+```
+
+With the older `hyprland.conf` syntax:
+
+```ini
+bindd = SUPER SHIFT, M, eyemon, exec, eyemon-open
+exec-once = eyemon-open eDP-1
+```
+
+Command line options override the config: `--preset`, `--theme`, `--fps`,
+`--no-notify`, `--calm-motion` (no saccades, a gentler gaze), `--half-blocks`
+(a smoother eye, truecolor themes only), `--zen` (start in zen), `--wallpaper`,
+`--log-level`. `eyemon paths` shows where everything lives.
+
+GPU data comes from NVML, which ships with the NVIDIA driver; without an NVIDIA
+GPU the panel says so. On hybrid laptops eyemon does not touch NVML while the
+discrete GPU sleeps (asking would wake it and drain the battery), and stops
+polling for 20 s when the GPU has no processes so it can fall asleep. Set
+`gpu.wake_dgpu = true` to poll it anyway.
+
 ## Configuration
 
-`eyemon paths` shows where everything lives. `eyemon check-config` validates the
-config and prints the effective values. All keys are optional.
+`eyemon check-config` validates the config and prints the effective values. All
+keys are optional.
 
 ```toml
 # ~/.config/eyemon/config.toml
@@ -147,125 +155,6 @@ audio = true               # listen to the system output while zen is open
 enabled = true             # per-minute history in SQLite
 days = 30                  # older data is deleted (about 1 MB a day per machine)
 ```
-
-### Zen
-
-Zen listens to the monitor of the default output (what you hear, not the
-microphone) through `pw-record`, or `parec` without PipeWire. Sound is read only
-while zen is open, analysed in memory (a 2048-point FFT, bass/mid/high bands and
-beats) and never stored. With `zen.audio = false`, or without either program, the
-eye just breathes. Zen costs about 4 % of one core, `pw-record` included.
-
-### History
-
-```sh
-eyemon history                              # the last hour
-eyemon history --at 03:00 --span 2h         # 02:00–04:00 (today, or yesterday if 03:00 is still ahead)
-eyemon history --at "yesterday 03:00"
-eyemon history --at "2026-12-11 14:30" --span 30m
-eyemon history --at -6h
-```
-
-For every machine it prints min, mean and max of each metric with a small chart,
-then the events of that window. Only time while eyemon was running is recorded:
-gaps stay blank. `--simulate` never writes to the history.
-
-### Remote machines and health checks
-
-```toml
-# A server with node_exporter listening on 127.0.0.1:9100 (no public port).
-# eyemon runs `ssh -N -L <free local port>:127.0.0.1:9100 vps` and scrapes
-# through it; your keys and ~/.ssh/config are used as they are.
-[[host]]
-name = "vps"
-ssh = "vps"                # a Host from ~/.ssh/config, or user@host
-# remote_port = 9100
-# interval_s = 5
-
-# Or scrape directly, e.g. on a LAN:
-[[host]]
-name = "nas"
-url = "http://10.0.0.5:9100/metrics"
-
-# An HTTP endpoint: 2xx and 3xx are fine.
-[[check]]
-name = "api"
-url = "https://example.com/health"
-# interval_s = 30
-# timeout_s = 5
-# slow_ms = 1000           # slower answers are an alert
-```
-
-On the server, bind `node_exporter` to localhost so it is reachable only through
-the tunnel: `node_exporter --web.listen-address=127.0.0.1:9100`.
-
-How the levels work:
-
-- A host uses the thresholds of the active preset (CPU, RAM, swap, disk,
-  network, disk IO, temperature if it has sensors), just like this machine.
-  Its events and notifications are prefixed with its name (`vps/disk_used_pct`).
-- A host or a check is `down` after three failures in a row: no SSH, a refused
-  connection, a timeout, an HTTP error. The reason is shown as it came, for
-  example `ssh: Permission denied (publickey).`
-- A check is an alert when it answers slower than `slow_ms`, or when at least
-  20 % of its last 20 requests failed.
-- The eye shows the worst of everything and looks at the targets panel when a
-  remote target is the problem. A target going down sends a notification.
-
-SSH runs with `BatchMode=yes`, so it never asks for a password inside the
-terminal: use a key (and `ssh-agent` if the key has a passphrase).
-
-### eyemon-agent
-
-A small agent that measures a server with eyemon's own code and streams the
-numbers over gRPC: no tunnel, TLS with its own certificate, a token, and the
-busiest processes too. It measures only while eyemon is connected; with eyemon
-watching it takes about 1 % of a core and 10 MB of RAM.
-
-On the server (Linux, Rust 1.89+):
-
-```sh
-cargo install --git https://github.com/SargeraSSS/eyemon eyemon-agent
-sudo install -m755 ~/.cargo/bin/eyemon-agent /usr/local/bin/
-sudo eyemon-agent init --host vps.example.com   # prints the config for eyemon
-```
-
-`init` creates a self-signed certificate, its key and a random token in
-`/etc/eyemon-agent`, and prints what to copy to your computer: the certificate
-(`scp`) and an `[[agent]]` block with the token. Then run it, either directly:
-
-```sh
-sudo eyemon-agent serve   # listens on 0.0.0.0:7300
-```
-
-or as a hardened service (throwaway user, read-only system, the key handed over
-by systemd), with [`contrib/eyemon-agent.service`](contrib/eyemon-agent.service):
-
-```sh
-sudo install -m644 contrib/eyemon-agent.service /etc/systemd/system/
-sudo systemctl enable --now eyemon-agent
-```
-
-Open port 7300/tcp in the firewall, ideally only for your IP. On your computer:
-
-```toml
-[[agent]]
-name = "vps"
-url = "https://vps.example.com:7300"
-token = "…"                                  # printed by init
-ca = "~/.config/eyemon/agents/vps.pem"       # the agent's cert.pem
-# interval_s = 2
-# processes = 5                              # busiest processes to send
-```
-
-The certificate is trusted by itself, whatever name or IP you connect to, so
-there is no domain or CA to set up. A wrong token, a wrong certificate or an
-agent that stops answering shows up as the reason in the targets panel; eyemon
-reconnects with a growing pause (1 s to 30 s, with jitter).
-
-Command line options override the file: `--preset`, `--theme`, `--fps`,
-`--no-notify`, `--calm-motion` (no saccades), `--half-blocks` (smoother eye,
-truecolor themes only), `--log-level`.
 
 ### Files
 
@@ -346,22 +235,127 @@ A level drops back once the value stays below the clear bound for half of
 `hold_s`; critical drops to alert below `warn`. Switching presets re-evaluates
 all levels under the new thresholds.
 
+## Remote machines
+
+```toml
+# A server with node_exporter listening on 127.0.0.1:9100 (no public port).
+# eyemon runs `ssh -N -L <free local port>:127.0.0.1:9100 vps` and scrapes
+# through it; your keys and ~/.ssh/config are used as they are.
+[[host]]
+name = "vps"
+ssh = "vps"                # a Host from ~/.ssh/config, or user@host
+# remote_port = 9100
+# interval_s = 5
+
+# Or scrape directly, e.g. on a LAN:
+[[host]]
+name = "nas"
+url = "http://10.0.0.5:9100/metrics"
+
+# An HTTP endpoint: 2xx and 3xx are fine.
+[[check]]
+name = "api"
+url = "https://example.com/health"
+# interval_s = 30
+# timeout_s = 5
+# slow_ms = 1000           # slower answers are an alert
+```
+
+On the server, bind `node_exporter` to localhost so it is reachable only through
+the tunnel: `node_exporter --web.listen-address=127.0.0.1:9100`.
+
+How the levels work:
+
+- A host uses the thresholds of the active preset (CPU, RAM, swap, disk,
+  network, disk IO, temperature if it has sensors), just like this machine.
+  Its events and notifications are prefixed with its name (`vps/disk_used_pct`).
+- A host or a check is `down` after three failures in a row: no SSH, a refused
+  connection, a timeout, an HTTP error. The reason is shown as it came, for
+  example `ssh: Permission denied (publickey).`
+- A check is an alert when it answers slower than `slow_ms`, or when at least
+  20 % of its last 20 requests failed.
+- The eye shows the worst of everything and looks at the targets panel when a
+  remote target is the problem. A target going down sends a notification.
+
+SSH runs with `BatchMode=yes`, so it never asks for a password inside the
+terminal: use a key (and `ssh-agent` if the key has a passphrase).
+
+### eyemon-agent
+
+A small agent that measures a server with eyemon's own code and streams the
+numbers over gRPC: no tunnel, TLS with its own certificate, a token, and the
+busiest processes too. It measures only while eyemon is connected; with eyemon
+watching it takes about 1 % of a core and 10 MB of RAM.
+
+On the server:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/SargeraSSS/eyemon/main/install.sh | bash -s -- --agent --host vps.example.com
+```
+
+This installs `/usr/local/bin/eyemon-agent` (sudo), creates a self-signed
+certificate, its key and a random token in `/etc/eyemon-agent`, and starts a
+hardened systemd service on port 7300 (a throwaway user, a read-only system, the
+key handed over by systemd: [`contrib/eyemon-agent.service`](contrib/eyemon-agent.service)).
+`--host` is the name or IP eyemon will use. Running it again updates the agent
+and keeps the certificate and token; `--agent --uninstall` removes it and keeps
+`/etc/eyemon-agent`.
+
+It prints what to copy to your computer: the certificate (an `scp` command) and
+an `[[agent]]` block with the token:
+
+```toml
+[[agent]]
+name = "vps"
+url = "https://vps.example.com:7300"
+token = "…"                                  # printed by the installer
+ca = "~/.config/eyemon/agents/vps.pem"       # the agent's cert.pem
+# interval_s = 2
+# processes = 5                              # busiest processes to send
+```
+
+Open port 7300/tcp in the firewall, ideally only for your IP. The certificate is
+trusted by itself, whatever name or IP you connect to, so there is no domain or
+CA to set up. A wrong token, a wrong certificate or an agent that stops
+answering shows up as the reason in the targets panel; eyemon reconnects with a
+growing pause (1 s to 30 s, with jitter).
+
+Without the installer: `eyemon-agent init` and `eyemon-agent serve --help`.
+
+## History
+
+```sh
+eyemon history                              # the last hour
+eyemon history --at 03:00 --span 2h         # 02:00–04:00 (today, or yesterday if 03:00 is still ahead)
+eyemon history --at "yesterday 03:00"
+eyemon history --at "2026-12-11 14:30" --span 30m
+eyemon history --at -6h
+```
+
+For every machine it prints min, mean and max of each metric with a small chart,
+then the events of that window. Only time while eyemon was running is recorded:
+gaps stay blank. `--simulate` never writes to the history.
+
+## Zen
+
+Zen listens to the monitor of the default output (what you hear, not the
+microphone) through `pw-record`, or `parec` without PipeWire. Sound is read only
+while zen is open, analysed in memory (a 2048-point FFT, bass/mid/high bands and
+beats) and never stored. With `zen.audio = false`, or without either program, the
+eye just breathes. Zen costs about 4 % of one core, `pw-record` included.
+
 ## Live wallpaper
 
 `eyemon --wallpaper` draws only the eye, with no header, panels or keys bar, and
-sends no notifications and writes no history (your main eyemon does those).
-Add `--zen` and the wallpaper follows the music.
+sends no notifications and writes no history or journal (your main eyemon does
+those). Add `--zen` and the wallpaper follows the music; the eye follows the
+cursor here too.
 
-To put it behind your windows on Hyprland, use the
+To keep it behind your windows on Hyprland, use the
 [hyprwinwrap](https://github.com/hyprwm/hyprland-plugins/tree/main/hyprwinwrap)
-plugin:
-
-```sh
-hyprpm add https://github.com/hyprwm/hyprland-plugins
-hyprpm enable hyprwinwrap
-```
-
-then point it at eyemon's wallpaper window (hyprlang config):
+plugin (`hyprpm add https://github.com/hyprwm/hyprland-plugins`, then
+`hyprpm enable hyprwinwrap`) with the class `org.eyemon.wallpaper`, in the
+hyprlang syntax:
 
 ```ini
 plugin {
@@ -371,35 +365,8 @@ plugin {
 }
 ```
 
-and start it with [`contrib/eyemon-wallpaper`](contrib/eyemon-wallpaper)
-(`eyemon-wallpaper --zen` for the music), e.g. from your autostart. A
-transparent terminal background makes it look best.
-
-## Autostart on the second screen
-
-eyemon is a terminal program; the window manager decides where it goes. This is
-for Omarchy (Hyprland 0.56 with the Lua config) with the laptop screen `eDP-1` as
-the second screen. Check your output names with `hyprctl monitors`.
-
-`~/.config/hypr/autostart.lua`:
-
-```lua
-o.exec_on_start("omarchy-launch-tui --app-id=org.eyemon eyemon")
-```
-
-`~/.config/hypr/hyprland.lua` (or any file it loads):
-
-```lua
-o.window("org.eyemon", { monitor = "eDP-1" })
-```
-
-`omarchy-launch-tui` opens the default terminal with the given app id, which is
-what the rule matches. With the older `hyprland.conf` syntax the same is:
-
-```ini
-exec-once = uwsm-app -- xdg-terminal-exec --app-id=org.eyemon -e eyemon
-windowrule = match:class org.eyemon, monitor eDP-1
-```
+and start it with `eyemon-wallpaper` (`eyemon-wallpaper --zen` for the music),
+for example from your autostart. A transparent terminal background looks best.
 
 ## Trying it without a crisis
 
@@ -470,8 +437,9 @@ colors, state), `eyemon-sources` (reading the system, one thread per source,
 restarted on failure; remote targets; audio), `eyemon-proto` (the agent's gRPC
 protocol), `eyemon-agent` (the agent) and `eyemon` (the terminal UI).
 
-The GIF at the top is made with `tools/record-gif.py` from a `--simulate` run
-(`cargo build --release` first); it needs tmux, ffmpeg and Pillow.
+Releases are built by GitHub Actions for every `v*` tag. The GIF at the top is
+made with `tools/record-gif.py` from a `--simulate` run (`cargo build --release`
+first); it needs tmux, ffmpeg and Pillow.
 
 ## License
 

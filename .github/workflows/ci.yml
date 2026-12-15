@@ -20,6 +20,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Shell scripts
+        run: shellcheck install.sh contrib/eyemon-open contrib/eyemon-wallpaper
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
