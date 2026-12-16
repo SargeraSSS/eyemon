@@ -48,7 +48,19 @@ pub fn load(paths: &Paths, choice: &ThemeChoice) -> (Theme, Option<String>) {
 }
 
 /// `themes/tokyo-night/colors.toml` is "tokyo-night"; `dusk.toml` is "dusk".
+/// Omarchy's current theme (`current/theme/colors.toml`) is named in
+/// `current/theme.name`.
 fn file_theme_name(path: &std::path::Path) -> String {
+    if let Some(name) = path
+        .parent()
+        .filter(|dir| dir.file_name().is_some_and(|n| n == "theme"))
+        .and_then(|dir| dir.parent())
+        .and_then(|root| std::fs::read_to_string(root.join("theme.name")).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        return name;
+    }
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
     let parent = path
         .parent()
@@ -73,5 +85,15 @@ mod tests {
             "tokyo-night"
         );
         assert_eq!(file_theme_name(Path::new("/t/dusk.toml")), "dusk");
+    }
+
+    #[test]
+    fn the_current_omarchy_theme_is_named_by_theme_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let colors = dir.path().join("current/theme/colors.toml");
+        std::fs::create_dir_all(colors.parent().unwrap()).unwrap();
+        assert_eq!(file_theme_name(&colors), "theme", "no theme.name yet");
+        std::fs::write(dir.path().join("current/theme.name"), "solitude\n").unwrap();
+        assert_eq!(file_theme_name(&colors), "solitude");
     }
 }
