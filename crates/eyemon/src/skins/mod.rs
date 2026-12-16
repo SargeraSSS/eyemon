@@ -9,6 +9,7 @@
 //! to [`SKINS`]. `SKINS.md` at the top of the repository walks through it.
 
 mod eye;
+mod fire;
 
 use std::path::PathBuf;
 
@@ -21,6 +22,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 pub use eye::EyeSkin;
+use fire::Fire;
 
 use crate::cursor::{EyeSpot, Look};
 
@@ -93,7 +95,10 @@ pub trait MoodWidget: Send {
 pub type MakeSkin = fn(&SkinEnv) -> Box<dyn MoodWidget>;
 
 /// Every built-in skin, by the name presets use. Register a new skin here.
-pub const SKINS: &[(&str, MakeSkin)] = &[("eye", |env| Box::new(EyeSkin::new(env)))];
+pub const SKINS: &[(&str, MakeSkin)] = &[
+    ("eye", |env| Box::new(EyeSkin::new(env))),
+    ("fire", |env| Box::new(Fire::new(env))),
+];
 
 /// The skin called `name`, or the eye with a note if there is none.
 pub fn skin(name: &str, env: &SkinEnv) -> (Box<dyn MoodWidget>, Vec<String>) {
@@ -264,6 +269,7 @@ pub mod tests {
         let (skin, notes) = super::skin("lava", &env());
         assert_eq!(skin.name(), "eye");
         assert!(notes[0].contains("unknown skin `lava`"), "{notes:?}");
-        assert_eq!(next("eye"), "eye");
+        assert_eq!(next("eye"), "fire");
+        assert_eq!(next("fire"), "eye");
     }
 }
