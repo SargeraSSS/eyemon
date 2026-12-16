@@ -8,9 +8,9 @@ use anyhow::{Context, Result};
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use eyemon_core::config::Config;
 use eyemon_core::model::{Event as SysEvent, EventKind, MetricId, Severity};
-use eyemon_core::mood::{Mood, MoodTarget, Motion};
 use eyemon_core::preset::{Preset, ResolvedMapping};
 use eyemon_core::reading::{SourceId, SourceMsg};
+use eyemon_core::signals::Signals;
 use eyemon_core::state::{Snapshot, StateEngine};
 use eyemon_core::target::Target;
 use eyemon_core::theme::Theme;
@@ -20,10 +20,10 @@ use futures_util::StreamExt;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::eye::EyeShader;
 use crate::pace::Pace;
 use crate::paths::Paths;
 use crate::reload::Change;
+use crate::skins::{MoodWidget, SkinEnv};
 use crate::tui;
 
 /// Fallback cell aspect (height / width) when the terminal does not report pixels.
@@ -32,7 +32,7 @@ const DEFAULT_ASPECT: f32 = 2.0;
 const HEALTH_EVERY: Duration = Duration::from_millis(500);
 
 /// Options that come from the command line rather than the config file.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RunOptions {
     pub fps: Option<u32>,
     pub calm_motion: bool,
@@ -45,6 +45,8 @@ pub struct RunOptions {
     pub wallpaper: bool,
     /// Start in zen mode.
     pub zen: bool,
+    /// `--skin`: this skin whatever the preset says.
+    pub skin: Option<String>,
 }
 
 /// How much room the eye gets.
@@ -258,8 +260,12 @@ pub struct State {
     pub zen_audio: bool,
     pub audio: Option<eyemon_sources::audio::Capture>,
     pub theme: Theme,
-    pub shader: Box<dyn EyeShader>,
-    pub mood: Mood,
+    /// The mood widget: the active skin.
+    pub widget: Box<dyn MoodWidget>,
+    /// What new skins are made with (`w`, a preset with another skin).
+    pub skin_env: SkinEnv,
+    /// `--skin`: presets do not change the skin.
+    pub skin_forced: bool,
     pub snap: Arc<Snapshot>,
     pub ui: Ui,
     pub aspect: f32,
@@ -358,10 +364,24 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     if let Some(e) = history_error {
         note(Severity::Warn, format!("history is off: {e:#}"));
     }
-    let (shader, shader_note) = crate::eye::shader(&preset.eye.shader);
-    for text in [preset_note, theme_note, shader_note]
+    let skin_env = SkinEnv {
+        seed: seed(),
+        calm_motion: opts.calm_motion,
+        shader: preset.eye.shader.clone(),
+        // A demo has its own made-up state, and a wallpaper leaves the
+        // state to the main instance.
+        state_dir: (opts.simulate.is_none() && !opts.wallpaper).then(|| paths.state_dir.clone()),
+        demo: opts.simulate.is_some(),
+    };
+    let skin_name = opts
+        .skin
+        .clone()
+        .unwrap_or_else(|| preset.widget.skin.clone());
+    let (widget, skin_notes) = crate::skins::skin(&skin_name, &skin_env);
+    for text in [preset_note, theme_note]
         .into_iter()
         .flatten()
+        .chain(skin_notes)
         .chain(preset.notes())
     {
         note(Severity::Warn, text);
@@ -397,8 +417,9 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
         zen_audio: config.zen.audio,
         audio: None,
         theme,
-        shader,
-        mood: Mood::new(seed()),
+        widget,
+        skin_env,
+        skin_forced: opts.skin.is_some(),
         snap: snapshots.borrow().clone(),
         ui: Ui {
             eye_mode: if opts.wallpaper {
@@ -422,10 +443,6 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
         host,
         clock: String::new(),
     };
-    let motion = Motion {
-        calm: opts.calm_motion,
-    };
-
     let mut terminal = ratatui::try_init().context("cannot initialise the terminal")?;
     let _guard = TerminalGuard;
     let mut input = EventStream::new();
@@ -459,14 +476,15 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                 {
                     state.generation += 1;
                 }
-                let target = MoodTarget::from_snapshot(&state.snap, &state.mapping, now);
-                // The cursor is read only while the eye is on screen and
-                // nothing is fullscreen; it never wins over an alert.
+                let mut signals = Signals::from_snapshot(&state.snap, &state.mapping, now);
+                // The cursor is read only while the widget is on screen and
+                // nothing is fullscreen; the eye never lets it win over an alert.
+                let follows = state.widget.follows_cursor();
                 let look = state.cursor.as_ref().and_then(|c| {
-                    let eye_shown = state.ui.eye_mode != EyeMode::Hidden
+                    let shown = state.ui.eye_mode != EyeMode::Hidden
                         || state.ui.zen
                         || state.wallpaper;
-                    c.active.store(eye_shown && !state.game, Ordering::Relaxed);
+                    c.active.store(follows && shown && !state.game, Ordering::Relaxed);
                     c.look(state.eye_spot.as_ref()?, now)
                 });
                 if state.ui.zen {
@@ -484,17 +502,14 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                     if !state.zen_audio {
                         state.zen.silent_reason = Some("zen.audio = false".into());
                     }
-                    let mut zen = state.zen.target(&target, state.t);
-                    let noticed = look_at_cursor(&mut zen, look);
-                    state.mood.step(&zen, dt, state.t, motion);
-                    let scale = if noticed { crate::cursor::NOTICED_PUPIL } else { 1.0 };
-                    state.zen.after_step(&mut state.mood, &target, dt, scale);
+                    signals.music = Some(state.zen.music());
                 } else {
                     state.audio = None;
-                    let mut target = target;
-                    look_at_cursor(&mut target, look);
-                    state.mood.step(&target, dt, state.t, motion);
                 }
+                if follows {
+                    state.widget.look(look);
+                }
+                state.widget.update(&signals, dt);
                 // With the eye hidden, nothing moves between snapshots and clock ticks.
                 let key = (state.snap.seq, state.clock.clone(), state.generation);
                 if state.ui.eye_mode != EyeMode::Hidden
@@ -524,7 +539,9 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                     // The active preset may have been edited.
                     let current = state.presets.iter().find(|p| p.name == state.preset.name).cloned();
                     if let Some(p) = current.filter(|p| *p != state.preset) {
-                        apply_preset(&mut state, p, &preset_tx, &notify_tx, &mut pace, opts.fps.is_none());
+                        for text in apply_preset(&mut state, p, &preset_tx, &notify_tx, &mut pace, opts.fps.is_none()) {
+                            note(Severity::Warn, text);
+                        }
                         frames = frame_interval(pace.fps());
                         note(Severity::Info, format!("preset {} reloaded", state.preset.name));
                     }
@@ -543,12 +560,21 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
                                 match next {
                                     Some(p) if p.name == state.preset.name => {}
                                     Some(p) => {
-                                        apply_preset(&mut state, p, &preset_tx, &notify_tx, &mut pace, opts.fps.is_none());
+                                        for text in apply_preset(&mut state, p, &preset_tx, &notify_tx, &mut pace, opts.fps.is_none()) {
+                                            note(Severity::Warn, text);
+                                        }
                                         frames = frame_interval(pace.fps());
                                         note(Severity::Info, format!("preset → {}", state.preset.name));
                                     }
                                     None => note(Severity::Info, format!("no preset on key {n}")),
                                 }
+                            }
+                            Flow::NextSkin => {
+                                let name = crate::skins::next(state.widget.name());
+                                for text in set_skin(&mut state, name) {
+                                    note(Severity::Warn, text);
+                                }
+                                note(Severity::Info, format!("skin → {name}"));
                             }
                             Flow::ToggleNotify => {
                                 let on = !state.notify.fetch_xor(true, Ordering::Relaxed);
@@ -568,6 +594,7 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
             }
         }
     }
+    state.widget.save();
     if let Some(r) = recorder {
         r.finish();
     }
@@ -581,7 +608,8 @@ fn frame_interval(fps: u32) -> tokio::time::Interval {
     frames
 }
 
-/// Makes `preset` active everywhere: detection, notifications, the eye and pacing.
+/// Makes `preset` active everywhere: detection, notifications, the widget
+/// and pacing. Returns notes about it, e.g. an unknown skin.
 fn apply_preset(
     state: &mut State,
     preset: Preset,
@@ -589,10 +617,18 @@ fn apply_preset(
     notify: &watch::Sender<eyemon_core::preset::Notify>,
     pace: &mut Pace,
     adaptive: bool,
-) {
+) -> Vec<String> {
     let Ok(mapping) = preset.resolved_mapping() else {
-        return;
+        return Vec::new();
     };
+    let mut notes = preset.notes();
+    // A skin chosen with `w` lasts until the next preset; `--skin` for good.
+    let new_shader = preset.eye.shader != state.skin_env.shader;
+    state.skin_env.shader = preset.eye.shader.clone();
+    let current = state.widget.name();
+    if !state.skin_forced && (preset.widget.skin != current || (new_shader && current == "eye")) {
+        notes.extend(set_skin(state, &preset.widget.skin));
+    }
     state.mapping = mapping;
     let _ = detection.send(preset.clone());
     let _ = notify.send(preset.notify.clone());
@@ -603,6 +639,18 @@ fn apply_preset(
     }
     state.preset = preset;
     state.generation += 1;
+    notes
+}
+
+/// Replaces the widget with a fresh skin `name`; returns its notes.
+fn set_skin(state: &mut State, name: &str) -> Vec<String> {
+    // The old skin keeps what it has to keep before it goes.
+    state.widget.save();
+    let (widget, notes) = crate::skins::skin(name, &state.skin_env);
+    state.widget = widget;
+    state.eye_spot = None;
+    state.generation += 1;
+    notes
 }
 
 /// Starts every source and the state task; returns the snapshot stream.
@@ -808,20 +856,8 @@ enum Flow {
     /// Switch to the preset on this key (1–9).
     Preset(u8),
     ToggleNotify,
-}
-
-/// Turns a calm eye towards the cursor; returns whether the cursor is over it.
-fn look_at_cursor(target: &mut MoodTarget, look: Option<crate::cursor::Look>) -> bool {
-    match look {
-        Some(l) if target.level < eyemon_core::model::Level::Alert => {
-            target.gaze = eyemon_core::mood::Gaze::At { x: l.x, y: l.y };
-            if l.over {
-                target.pupil *= crate::cursor::NOTICED_PUPIL;
-            }
-            l.over
-        }
-        _ => false,
-    }
+    /// The next skin (`w`).
+    NextSkin,
 }
 
 fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
@@ -842,6 +878,7 @@ fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
             KeyCode::Char('q') => return Flow::Quit,
             KeyCode::Char('z') | KeyCode::Esc => ui.zen = false,
             KeyCode::Char('n') => return Flow::ToggleNotify,
+            KeyCode::Char('w') => return Flow::NextSkin,
             KeyCode::Char('?') | KeyCode::F(1) => ui.help = true,
             _ => {}
         }
@@ -895,6 +932,7 @@ fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
     match key.code {
         KeyCode::Char('q') => return Flow::Quit,
         KeyCode::Char('e') => ui.eye_mode = ui.eye_mode.next(),
+        KeyCode::Char('w') => return Flow::NextSkin,
         KeyCode::Char('s') => {
             ui.sort = match ui.sort {
                 ProcSort::Cpu => ProcSort::Mem,
@@ -992,32 +1030,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_moves_a_calm_eye_but_never_an_alarmed_one() {
-        use crate::cursor::{Look, NOTICED_PUPIL};
-        use eyemon_core::model::Level;
-        use eyemon_core::mood::Gaze;
-        let look = Some(Look {
-            x: 0.3,
-            y: -0.1,
-            over: true,
-        });
-        let mut calm = MoodTarget::default();
-        let pupil = calm.pupil;
-        assert!(look_at_cursor(&mut calm, look));
-        assert_eq!(calm.gaze, Gaze::At { x: 0.3, y: -0.1 });
-        assert_eq!(calm.pupil, pupil * NOTICED_PUPIL);
-
-        let alert = MoodTarget::from_basics(0.9, 0.5, 0.0, Level::Critical);
-        let mut t = alert;
-        assert!(!look_at_cursor(&mut t, look));
-        assert_eq!(t, alert);
-        // No recent movement: nothing changes.
-        let mut calm = MoodTarget::default();
-        assert!(!look_at_cursor(&mut calm, None));
-        assert_eq!(calm, MoodTarget::default());
-    }
-
-    #[test]
     fn zen_keys() {
         let mut ui = Ui::default();
         handle_key(&mut ui, key(KeyCode::Char('z')));
@@ -1031,6 +1043,7 @@ mod tests {
             handle_key(&mut ui, key(KeyCode::Char('n'))),
             Flow::ToggleNotify
         );
+        assert_eq!(handle_key(&mut ui, key(KeyCode::Char('w'))), Flow::NextSkin);
         assert_eq!(handle_key(&mut ui, key(KeyCode::Char('q'))), Flow::Quit);
         handle_key(&mut ui, key(KeyCode::Esc));
         assert!(!ui.zen);
@@ -1120,6 +1133,7 @@ mod tests {
         handle_key(&mut ui, key(KeyCode::BackTab));
         handle_key(&mut ui, key(KeyCode::BackTab));
         assert_eq!(ui.detail, Detail::Targets);
+        assert_eq!(handle_key(&mut ui, key(KeyCode::Char('w'))), Flow::NextSkin);
         assert_eq!(handle_key(&mut ui, key(KeyCode::Char('q'))), Flow::Quit);
     }
 

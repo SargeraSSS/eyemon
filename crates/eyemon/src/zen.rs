@@ -5,6 +5,7 @@
 
 use eyemon_core::model::Level;
 use eyemon_core::mood::{Gaze, Mood, MoodTarget};
+use eyemon_core::signals::Music;
 use eyemon_sources::audio::{AudioFrame, BARS};
 
 /// Ripples fade out over this many seconds.
@@ -91,34 +92,50 @@ impl Scene {
         self.silent_reason = f.error.clone();
     }
 
-    /// The sleepy eye's targets; a real alert keeps `monitored`.
-    pub fn target(&self, monitored: &MoodTarget, t: f64) -> MoodTarget {
-        if monitored.level >= Level::Alert {
-            return *monitored;
-        }
-        let breath = 0.5 + 0.5 * (t * 0.55).sin() as f32;
-        MoodTarget {
-            pupil: 0.12 + 0.05 * self.bass,
-            pulse_hz: 0.4,
-            spin_speed: 0.12 + 0.9 * self.mid,
-            twitch: 0.0,
-            tears: 0.0,
-            stress: 0.0,
-            openness: 0.5 + 0.08 * breath + 0.3 * self.bass,
-            gaze: Gaze::Wander,
-            ..*monitored
+    /// The smoothed sound, for the skins.
+    pub fn music(&self) -> Music {
+        Music {
+            bass: self.bass,
+            mid: self.mid,
+            high: self.high,
+            kick: self.kick,
         }
     }
+}
 
-    /// The pupil follows a beat at once; the mood alone would smooth it away.
-    /// `pupil_scale` narrows the pupil, e.g. when the cursor is over the eye.
-    pub fn after_step(&self, mood: &mut Mood, monitored: &MoodTarget, dt: f32, pupil_scale: f32) {
-        if monitored.level >= Level::Alert {
-            return;
-        }
-        let to = (0.12 + 0.1 * self.kick + 0.05 * self.bass) * pupil_scale;
-        ease(&mut mood.pupil, to, 10.0, dt);
+/// The sleepy eye's targets; a real alert keeps `monitored`.
+pub fn sleepy(monitored: &MoodTarget, music: &Music, t: f64) -> MoodTarget {
+    if monitored.level >= Level::Alert {
+        return *monitored;
     }
+    let breath = 0.5 + 0.5 * (t * 0.55).sin() as f32;
+    MoodTarget {
+        pupil: 0.12 + 0.05 * music.bass,
+        pulse_hz: 0.4,
+        spin_speed: 0.12 + 0.9 * music.mid,
+        twitch: 0.0,
+        tears: 0.0,
+        stress: 0.0,
+        openness: 0.5 + 0.08 * breath + 0.3 * music.bass,
+        gaze: Gaze::Wander,
+        ..*monitored
+    }
+}
+
+/// The pupil follows a beat at once; the mood alone would smooth it away.
+/// `pupil_scale` narrows the pupil, e.g. when the cursor is over the eye.
+pub fn follow_beat(
+    mood: &mut Mood,
+    monitored: &MoodTarget,
+    music: &Music,
+    dt: f32,
+    pupil_scale: f32,
+) {
+    if monitored.level >= Level::Alert {
+        return;
+    }
+    let to = (0.12 + 0.1 * music.kick + 0.05 * music.bass) * pupil_scale;
+    ease(&mut mood.pupil, to, 10.0, dt);
 }
 
 #[cfg(test)]
@@ -157,14 +174,14 @@ mod tests {
     fn music_opens_the_eye_but_an_alert_wins() {
         let mut s = Scene::default();
         let calm = MoodTarget::default();
-        let quiet = s.target(&calm, 0.0);
+        let quiet = sleepy(&calm, &s.music(), 0.0);
         for i in 0..30 {
             s.update(Some(&frame(1.0, 0)), f64::from(i) * 0.03, 0.03);
         }
-        let loud = s.target(&calm, 0.0);
+        let loud = sleepy(&calm, &s.music(), 0.0);
         assert!(loud.openness > quiet.openness + 0.2);
         assert!(loud.pupil > quiet.pupil);
         let alert = MoodTarget::from_basics(0.95, 0.5, 0.0, Level::Critical);
-        assert_eq!(s.target(&alert, 0.0), alert);
+        assert_eq!(sleepy(&alert, &s.music(), 0.0), alert);
     }
 }

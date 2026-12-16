@@ -9,7 +9,7 @@ use ratatui::text::Line;
 use super::to_tui;
 use super::widgets::fg;
 use crate::app::State;
-use crate::eye::{self, EyeView, Placement, RAMP};
+use crate::eye::{Placement, RAMP};
 use crate::zen::RIPPLE_S;
 
 /// Partial blocks for the spectrum.
@@ -133,16 +133,14 @@ pub fn draw(buf: &mut Buffer, area: Rect, state: &mut State) {
         }
     }
 
-    let view = EyeView {
-        mood: &state.mood,
+    let ctx = crate::skins::RenderCtx {
         theme: &state.theme,
         aspect: state.aspect,
-        t: state.t,
         half_blocks: state.half_blocks,
+        t: state.t,
     };
-    let spot = super::eye_spot(eye_area, state.aspect);
-    eye::render(buf, eye_area, state.shader.as_mut(), &view);
-    state.eye_spot = Some(spot);
+    state.eye_spot = state.widget.spot(eye_area, state.aspect);
+    state.widget.render(buf, eye_area, &ctx);
 
     let theme = &state.theme;
     let scene = &state.zen;

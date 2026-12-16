@@ -11,6 +11,7 @@ mod pace;
 mod paths;
 mod presets;
 mod reload;
+mod skins;
 mod theme;
 mod tui;
 mod zen;
@@ -61,6 +62,10 @@ struct Cli {
     /// Start in zen mode: the eye follows the music.
     #[arg(long)]
     zen: bool,
+
+    /// Mood widget skin, whatever the preset says: eye, fire, bonsai.
+    #[arg(long, value_name = "NAME")]
+    skin: Option<String>,
 
     /// Draw the eye with half blocks: twice the vertical resolution, no ASCII look.
     #[arg(long)]
@@ -182,6 +187,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 simulate: cli.simulate,
                 wallpaper: cli.wallpaper,
                 zen: cli.zen,
+                skin: cli.skin.clone(),
             };
             app::run(config, &paths, opts)?;
             Ok(ExitCode::SUCCESS)
