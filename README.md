@@ -14,6 +14,11 @@ before you read a single number.
 | --- | --- |
 | ![The eye on the whole screen](assets/eye-full.png) | ![Network storm on the Tokyo Night theme](assets/theme-tokyo-night.png) |
 
+The skins through a storm (`w`): the eye, the fire calm, in alert and out when
+the api goes down, the bonsai dropping its leaves.
+
+![The eye, the fire and the bonsai through a network storm](assets/skins.gif)
+
 Everything shown comes from `eyemon --simulate`: the host, the numbers and the
 processes are made up.
 
