@@ -62,6 +62,12 @@ and `eyemon-agent-git` (`cd contrib/aur && makepkg -si`), or
   `down`, and the eye closes.
 - **History.** Every metric of every machine, per minute, for 30 days, with
   every event: `h` in the monitor, or `eyemon history --at "yesterday 03:00"`.
+- **Skins.** The eye is one way to draw the mood. `w` switches to a **fire**
+  (flames rise with the CPU, sparks with the network, smoke with errors; it goes
+  out when a service is down) or a **bonsai** that lives as long as your
+  machines do: it grows while things are calm, drops yellow leaves on errors,
+  wilts when memory runs out and blossoms after a recovery. The preset picks the
+  skin; anyone can [write another](SKINS.md).
 - **It looks at you.** On Hyprland the calm eye follows the mouse cursor across
   monitors while it moves, and narrows its pupil when the cursor is over it.
 - **Zen.** `z` puts the eye to sleep under an aurora that follows whatever the
@@ -82,14 +88,15 @@ shows the state of your machines.
 | Key | Action |
 | --- | --- |
 | `q`, `Ctrl-C` | quit |
-| `e` | eye: normal → full screen → hidden |
+| `e` | widget: normal → full screen → hidden |
+| `w` | next skin: eye → fire → bonsai (until the next preset) |
 | `s` | sort processes by CPU or RAM |
 | `/` | filter processes; `Enter` keeps the filter, `Esc` clears it |
 | `Tab`, `Shift-Tab` | next panel, targets included (terminals narrower than 120 columns) |
 | `1`–`9` | switch preset |
 | `n` | mute or unmute desktop notifications |
 | `h` | history: `←` `→` move, `+` `-` zoom (1 h to 7 days), `End` back to now, `Tab` next machine, `Esc` close |
-| `z` | zen: the eye follows the music; `z` or `Esc` leaves |
+| `z` | zen: the widget follows the music; `z` or `Esc` leaves |
 | `?` | help: keys, presets and where the files are |
 
 ## Running it
@@ -116,7 +123,9 @@ exec-once = eyemon-open eDP-1
 Command line options override the config: `--preset`, `--theme`, `--fps`,
 `--no-notify`, `--calm-motion` (no saccades, a gentler gaze), `--half-blocks`
 (a smoother eye, truecolor themes only), `--zen` (start in zen), `--wallpaper`,
-`--log-level`. `eyemon paths` shows where everything lives.
+`--skin eye|fire|bonsai` (whatever the preset says), `--log-level`.
+`eyemon paths` shows where everything lives; `eyemon --reset-bonsai` plants a
+new bonsai.
 
 GPU data comes from NVML, which ships with the NVIDIA driver; without an NVIDIA
 GPU the panel says so. On hybrid laptops eyemon does not touch NVML while the
@@ -165,14 +174,15 @@ days = 30                  # older data is deleted (about 1 MB a day per machine
 | event journal | `~/.local/state/eyemon/events-YYYY-MM-DD.log` (local date) |
 | technical log | `~/.local/state/eyemon/eyemon.YYYY-MM-DD.log` (UTC date) |
 | history | `~/.local/state/eyemon/history.sqlite` (pruned by `history.days`) |
+| bonsai | `~/.local/state/eyemon/bonsai.toml` (its seed, age and leaves) |
 
 Both logs are pruned at startup and once a day by `log.retention_days` and
 `log.max_total_mb`. The newest file of each kind is never deleted.
 
 ## Presets
 
-A preset is a detection profile: thresholds, how sensitive the baseline is, which
-metric drives which part of the eye, the frame rate, notifications. Four are
+A preset is a detection profile: thresholds, how sensitive the baseline is, the
+skin, which metric drives which signal, the frame rate, notifications. Four are
 built in:
 
 | Key | Preset | For |
@@ -198,11 +208,15 @@ z_exit = 1.5        # and where it ends
 hold_s = 10         # how long it must last; shorter bursts are ignored
 min_std_frac = 0.03 # σ never goes below this fraction of the metric's scale
 
-[eye]
-shader = "proto"
+[widget]
+skin = "eye"        # eye, fire or bonsai
 fps_max = 30
 fps_eco = 8
-eco_cpu_pct = 85    # above this total CPU for 5 s the eye slows down
+eco_cpu_pct = 85    # above this total CPU for 5 s the widget slows down
+half_blocks = false
+
+[eye]
+shader = "proto"    # how the eye skin draws the eye
 
 [notify]
 enabled = true
@@ -216,14 +230,21 @@ crit = 98.0         # critical after hold_s at or above this
 hold_s = 20
 # clear = 85.5      # alert ends below this (default 0.95 × warn)
 
+# Signals every skin reads. The eye: load = pupil and pulse, memory = red
+# vessels, flow = iris spin, jitter = twitching. The fire: load = flames,
+# flow = sparks. The bonsai: memory = wilting.
 [mapping]
-pupil = "cpu_total"
-pulse = "cpu_total"
-redness = "ram_used_pct"
-iris_spin = "net_total_mb_s"
-twitch = "cpu_temp"     # twitches while this metric is alert or unusual
-heat = "gpu_temp"
+load = "cpu_total"
+memory = "ram_used_pct"
+flow = "net_total_mb_s"
+jitter = "cpu_temp"     # nervous while this metric is alert or unusual
+heat = "gpu_temp"       # a warmer color
 ```
+
+Older presets keep working: `[eye]` may still hold the frame settings
+(`[widget]` wins), and the mapping still accepts `pupil`, `redness`, `iris_spin`
+and `twitch`. `pulse` is gone (the pulse follows `load`); a preset whose pulse
+followed another metric gets a note in the events panel.
 
 Metrics: `cpu_total`, `cpu_temp`, `ram_used_pct`, `swap_used_pct`,
 `swap_rate_mb_s`, `net_rx_mb_s`, `net_tx_mb_s`, `disk_read_mb_s`,
