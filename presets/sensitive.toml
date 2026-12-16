@@ -12,12 +12,17 @@ z_exit = 1.2
 hold_s = 5
 min_std_frac = 0.03
 
-[eye]
-shader = "proto"
+# The mood widget. skin: eye, fire or bonsai (`w` cycles them while running).
+[widget]
+skin = "eye"
 fps_max = 30
 fps_eco = 8
 eco_cpu_pct = 85
 half_blocks = false
+
+# Settings of the eye skin.
+[eye]
+shader = "proto"
 
 [notify]
 enabled = true
@@ -69,11 +74,13 @@ warn = 50.0
 crit = 70.0
 hold_s = 30
 
-# Which metric drives which part of the eye.
+# Which metric drives which signal. Every skin reads the same signals:
+# load is the eye's pupil and the height of the flames, memory the red
+# vessels and a wilting bonsai, flow the iris and the sparks, jitter the
+# twitching, heat a warmer color. (Older names: pupil, redness, iris_spin, twitch.)
 [mapping]
-pupil = "cpu_total"
-pulse = "cpu_total"
-redness = "ram_used_pct"
-iris_spin = "net_total_mb_s"
-twitch = "cpu_temp"
+load = "cpu_total"
+memory = "ram_used_pct"
+flow = "net_total_mb_s"
+jitter = "cpu_temp"
 heat = "gpu_temp"

@@ -10,6 +10,7 @@ pub mod model;
 pub mod mood;
 pub mod preset;
 pub mod reading;
+pub mod signals;
 pub mod state;
 pub mod target;
 pub mod theme;
