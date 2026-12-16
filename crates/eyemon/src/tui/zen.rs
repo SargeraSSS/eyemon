@@ -31,7 +31,9 @@ enum Sky {
 }
 
 /// The sky at eye coordinates `(x, y)`: brightness and what it is.
-fn sky(i: u16, j: u16, x: f32, y: f32, t: f32, mid: f32, high: f32) -> (f32, Sky) {
+/// `round`: a dark field around the middle, for a round skin such as the eye.
+#[allow(clippy::too_many_arguments)]
+fn sky(i: u16, j: u16, x: f32, y: f32, t: f32, mid: f32, high: f32, round: bool) -> (f32, Sky) {
     let w = (x * 1.6 + t * 0.22 + 1.3 * (x * 0.7 - t * 0.13).sin()).sin();
     let base = -0.72 + 0.13 * w - 0.1 * mid;
     let dy = y - base;
@@ -54,7 +56,7 @@ fn sky(i: u16, j: u16, x: f32, y: f32, t: f32, mid: f32, high: f32) -> (f32, Sky
     }
     // A dark field around the eye, so it reads against the aurora.
     let e = (x * 0.95).hypot(y * 1.9);
-    if e < 1.2 {
+    if round && e < 1.2 {
         out.0 *= ((e - 0.98) / 0.22).clamp(0.0, 1.0);
     }
     out
@@ -104,16 +106,18 @@ pub fn draw(buf: &mut Buffer, area: Rect, state: &mut State) {
         ..scene_area
     };
     let place = Placement::new(eye_area, state.aspect);
+    // Rings and a dark field suit a skin with a middle, like the eye.
+    let round = state.widget.spot(eye_area, state.aspect).is_some();
     let row0 = f32::from(eye_area.y - scene_area.y);
     let cell_w = 1.0 / place.radius();
     for j in 0..scene_area.height {
         for i in 0..scene_area.width {
             let (x, y) = place.eye_at(f32::from(i) + 0.5, f32::from(j) + 0.5 - row0);
-            let (mut b, mut kind) = sky(i, j, x, y, t, scene.mid, scene.high);
+            let (mut b, mut kind) = sky(i, j, x, y, t, scene.mid, scene.high, round);
             // Ripples: rings leaving the eye on each beat.
             let e = (x * 0.95).hypot(y * 1.9);
             // The newest few only, faint and fading fast: a hint of the beat.
-            for r in scene.ripples.iter().rev().take(4) {
+            for r in scene.ripples.iter().rev().take(if round { 4 } else { 0 }) {
                 let age = (state.t - r.born) as f32;
                 let radius = 1.05 + age * 1.1;
                 let left = 1.0 - age / RIPPLE_S as f32;

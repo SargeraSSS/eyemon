@@ -65,6 +65,7 @@ pub struct Fire {
     h: usize,
     sparks: Vec<Particle>,
     smoke: Vec<Particle>,
+    flip: bool,
 }
 
 impl Fire {
@@ -87,6 +88,7 @@ impl Fire {
             h: 0,
             sparks: Vec::new(),
             smoke: Vec::new(),
+            flip: false,
         }
     }
 
@@ -139,8 +141,11 @@ impl Fire {
         let reach = (h as f32 * (0.28 + 0.62 * self.load) * lit).max(1.5);
         let decay = (source.max(0.3) - 0.08) / reach;
         let wild = 1.0 + 0.6 * self.alarm;
+        // Alternate the sweep, or the flames lean to one side.
+        self.flip = !self.flip;
         for y in 1..h {
-            for x in 0..w {
+            for k in 0..w {
+                let x = if self.flip { w - 1 - k } else { k };
                 let below = self.grid[y * w + x];
                 let r = if self.calm {
                     0.5 + 0.5 * self.rng.unit()

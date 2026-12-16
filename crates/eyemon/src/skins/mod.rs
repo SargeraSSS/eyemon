@@ -8,6 +8,7 @@
 //! To add a skin, implement [`MoodWidget`] in a new file here and add a line
 //! to [`SKINS`]. `SKINS.md` at the top of the repository walks through it.
 
+mod bonsai;
 mod eye;
 mod fire;
 
@@ -21,6 +22,8 @@ use eyemon_core::theme::Theme;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use bonsai::Bonsai;
+pub use bonsai::{FILE as BONSAI_FILE, reset as reset_bonsai};
 pub use eye::EyeSkin;
 use fire::Fire;
 
@@ -98,6 +101,7 @@ pub type MakeSkin = fn(&SkinEnv) -> Box<dyn MoodWidget>;
 pub const SKINS: &[(&str, MakeSkin)] = &[
     ("eye", |env| Box::new(EyeSkin::new(env))),
     ("fire", |env| Box::new(Fire::new(env))),
+    ("bonsai", |env| Box::new(Bonsai::new(env))),
 ];
 
 /// The skin called `name`, or the eye with a note if there is none.
@@ -270,6 +274,7 @@ pub mod tests {
         assert_eq!(skin.name(), "eye");
         assert!(notes[0].contains("unknown skin `lava`"), "{notes:?}");
         assert_eq!(next("eye"), "fire");
-        assert_eq!(next("fire"), "eye");
+        assert_eq!(next("fire"), "bonsai");
+        assert_eq!(next("bonsai"), "eye");
     }
 }
