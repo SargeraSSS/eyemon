@@ -88,7 +88,7 @@ shows the state of your machines.
 | Key | Action |
 | --- | --- |
 | `q`, `Ctrl-C` | quit |
-| `e` | widget: normal → full screen → hidden |
+| `e` | view: the widget normal → full screen → hidden |
 | `w` | next skin: eye → fire → bonsai (until the next preset) |
 | `s` | sort processes by CPU or RAM |
 | `/` | filter processes; `Enter` keeps the filter, `Esc` clears it |
