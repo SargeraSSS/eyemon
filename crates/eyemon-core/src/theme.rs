@@ -19,6 +19,26 @@ const STATUS_TARGET_CONTRAST_DARK: f32 = 6.0;
 const STATUS_HUES: [f32; 3] = [145.0, 75.0, 25.0];
 const STATUS_CHROMA: f32 = 0.15;
 
+/// What a decorative color stands for: every panel has its own hue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hue {
+    Cpu,
+    Gpu,
+    Mem,
+    Net,
+    /// The iris.
+    Eye,
+}
+
+impl Hue {
+    const COUNT: usize = 5;
+}
+
+/// Closer hues than this (OKLCH degrees) look like the same color.
+const HUE_GAP: f32 = 28.0;
+/// Below this chroma a color is a grey, whatever its hue says.
+const GREY_CHROMA: f32 = 0.045;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Dark,
@@ -37,6 +57,8 @@ pub struct Theme {
     pub selection: Color,
     /// Indexed by [`Level::index`].
     pub status: [Color; 4],
+    /// Indexed by [`Hue`].
+    pub hues: [Color; Hue::COUNT],
     /// 24-bit values for gradients and mixing; `None` for the ANSI fallback,
     /// where the terminal decides what the colors look like.
     pub rgb: Option<RgbTheme>,
@@ -51,6 +73,8 @@ pub struct RgbTheme {
     pub accent: Rgb,
     pub selection: Rgb,
     pub status: [Rgb; 4],
+    /// Indexed by [`Hue`].
+    pub hues: [Rgb; Hue::COUNT],
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -72,6 +96,59 @@ struct OmarchyColors {
     accent: Option<String>,
     muted: Option<String>,
     selection: Option<String>,
+    blue: Option<String>,
+    cyan: Option<String>,
+    magenta: Option<String>,
+    bright_blue: Option<String>,
+    bright_cyan: Option<String>,
+    bright_magenta: Option<String>,
+}
+
+impl OmarchyColors {
+    /// Panel hues: the theme's own colors where it has distinct ones, made-up
+    /// ones of the same mood where it does not (a grey theme has none).
+    fn hues(&self, accent: Rgb, bg: Rgb, mode: Mode) -> [Rgb; Hue::COUNT] {
+        // A decorative color is never worth failing over.
+        let color = |v: &Option<String>| v.as_deref().and_then(|v| v.parse::<Rgb>().ok());
+        let ok = |c: Rgb| c.to_oklch().c >= GREY_CHROMA && c.contrast(bg) >= 3.0;
+        let mut taken: Vec<f32> = Vec::new();
+        let mut pick = |own: [Option<Rgb>; 3], fallback: f32| {
+            let free = |h: f32, taken: &[f32]| {
+                taken.iter().all(|t| {
+                    let d = (h - t).rem_euclid(360.0);
+                    d.min(360.0 - d) >= HUE_GAP
+                })
+            };
+            let found = own
+                .into_iter()
+                .flatten()
+                .find(|c| ok(*c) && free(c.to_oklch().h, &taken));
+            let c = found.unwrap_or_else(|| {
+                let h = (0..12)
+                    .map(|i| (fallback + 30.0 * i as f32) % 360.0)
+                    .find(|h| free(*h, &taken))
+                    .unwrap_or(fallback);
+                let (l, c) = match mode {
+                    Mode::Dark => (0.76, 0.105),
+                    Mode::Light => (0.52, 0.12),
+                };
+                Oklch { l, c, h }.to_rgb_clipped()
+            });
+            taken.push(c.to_oklch().h);
+            c
+        };
+        let cpu = pick(
+            [Some(accent), color(&self.blue), color(&self.bright_blue)],
+            238.0,
+        );
+        let gpu = pick(
+            [color(&self.magenta), color(&self.bright_magenta), None],
+            302.0,
+        );
+        let mem = pick([color(&self.cyan), color(&self.bright_cyan), None], 190.0);
+        let net = pick([color(&self.blue), None, None], 345.0);
+        [cpu, gpu, mem, net, cpu]
+    }
 }
 
 impl Theme {
@@ -91,6 +168,7 @@ impl Theme {
                 Color::Ansi(1),
                 Color::Ansi(8),
             ],
+            hues: [6, 5, 4, 5, 6].map(Color::Ansi),
             rgb: None,
         }
     }
@@ -110,9 +188,26 @@ impl Theme {
         let accent = parse(&raw.accent)?.unwrap_or(fg);
         let muted = parse(&raw.muted)?.unwrap_or_else(|| bg.mix(fg, 0.45));
         let selection = parse(&raw.selection)?.unwrap_or_else(|| bg.mix(fg, 0.15));
-        Ok(Self::from_rgb(name, mode, bg, fg, muted, accent, selection))
+        let hues = raw.hues(accent, bg, mode);
+        Ok(Self::from_rgb(
+            name, mode, bg, fg, muted, accent, selection, hues,
+        ))
     }
 
+    /// The same theme with every panel in the accent color (`colors = "theme"`).
+    pub fn plain(mut self) -> Self {
+        self.hues = [self.accent; Hue::COUNT];
+        if let Some(rgb) = &mut self.rgb {
+            rgb.hues = [rgb.accent; Hue::COUNT];
+        }
+        self
+    }
+
+    pub fn hue(&self, hue: Hue) -> Color {
+        self.hues[hue as usize]
+    }
+
+    #[allow(clippy::too_many_arguments)] // the raw palette, once
     fn from_rgb(
         name: &str,
         mode: Mode,
@@ -121,6 +216,7 @@ impl Theme {
         muted: Rgb,
         accent: Rgb,
         selection: Rgb,
+        hues: [Rgb; Hue::COUNT],
     ) -> Self {
         let [ok, alert, critical] = STATUS_HUES.map(|h| status_color(h, bg, mode));
         // "Down" is grey by meaning: the theme's muted color, pushed towards the
@@ -134,6 +230,7 @@ impl Theme {
             accent,
             selection,
             status,
+            hues,
         };
         Theme {
             name: name.to_owned(),
@@ -144,6 +241,7 @@ impl Theme {
             accent: Color::Rgb(accent),
             selection: Color::Rgb(selection),
             status: status.map(Color::Rgb),
+            hues: hues.map(Color::Rgb),
             rgb: Some(rgb),
         }
     }
@@ -296,5 +394,34 @@ mod tests {
         let err = Theme::from_omarchy_toml("x", "background = \"black\"\nforeground = \"#fff\"")
             .unwrap_err();
         assert!(matches!(err, ThemeError::Color(_)));
+    }
+
+    #[test]
+    fn panels_get_distinct_hues_even_in_a_grey_theme() {
+        for (name, text) in [
+            (
+                "solitude",
+                include_str!("../../../tests/fixtures/themes/solitude.toml"),
+            ),
+            (
+                "tokyo-night",
+                include_str!("../../../tests/fixtures/themes/tokyo-night.toml"),
+            ),
+            (
+                "catppuccin-latte",
+                include_str!("../../../tests/fixtures/themes/catppuccin-latte.toml"),
+            ),
+        ] {
+            let theme = Theme::from_omarchy_toml(name, text).unwrap();
+            let rgb = theme.rgb.unwrap();
+            for (i, a) in rgb.hues[..4].iter().enumerate() {
+                assert!(a.contrast(rgb.bg) >= 3.0, "{name}: {a} is hard to read");
+                for b in &rgb.hues[i + 1..4] {
+                    let d = (a.to_oklch().h - b.to_oklch().h).rem_euclid(360.0);
+                    assert!(d.min(360.0 - d) > 20.0, "{name}: {a} and {b} look alike");
+                }
+            }
+            assert_eq!(theme.plain().hue(Hue::Gpu), Color::Rgb(rgb.accent));
+        }
     }
 }
