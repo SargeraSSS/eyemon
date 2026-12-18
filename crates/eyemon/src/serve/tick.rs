@@ -1,0 +1,178 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use eyemon_core::apps::{App, Kind, Ranking, SYSTEM, Window};
+use eyemon_core::config::Config;
+use eyemon_core::preset::ResolvedMapping;
+use eyemon_core::reading::ProcInfo;
+use eyemon_core::state::Snapshot;
+use eyemon_sources::apps::Scanner;
+use tokio::sync::watch;
+
+use super::Hub;
+use super::wire::{Around, Battery, Service, State, build, round};
+use crate::hypr;
+
+const EVERY: Duration = Duration::from_secs(1);
+
+pub fn spawn(
+    hub: Arc<Hub>,
+    config: &Config,
+    mapping: ResolvedMapping,
+    snapshots: watch::Receiver<Arc<Snapshot>>,
+    demo: bool,
+) -> Result<()> {
+    let mut ticker = Ticker {
+        hub,
+        mapping,
+        demo,
+        step: Duration::from_millis(config.sample_interval_ms),
+        agents: config.agents.iter().map(|a| a.name.clone()).collect(),
+        scanner: Scanner::default(),
+        ranking: Ranking::default(),
+        procs: Arc::from([]),
+        apps: Arc::from([]),
+        last: None,
+    };
+    std::thread::Builder::new()
+        .name("eyemon-tick".into())
+        .spawn(move || {
+            let mut next = Instant::now();
+            while snapshots.has_changed().is_ok() {
+                let snap = snapshots.borrow().clone();
+                if snap.system.is_none() {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                ticker.tick(&snap);
+                next = (next + EVERY).max(Instant::now());
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+        })
+        .context("cannot start the ticker")?;
+    Ok(())
+}
+
+struct Ticker {
+    hub: Arc<Hub>,
+    mapping: ResolvedMapping,
+    demo: bool,
+    step: Duration,
+    agents: Vec<String>,
+    scanner: Scanner,
+    ranking: Ranking,
+    procs: Arc<[ProcInfo]>,
+    apps: Arc<[App]>,
+    last: Option<Arc<State>>,
+}
+
+impl Ticker {
+    fn tick(&mut self, snap: &Snapshot) {
+        self.hub.quiet.store(
+            self.hub.clients.load(Ordering::Relaxed) == 0,
+            Ordering::Relaxed,
+        );
+        if !Arc::ptr_eq(&self.procs, &snap.procs) {
+            self.procs = snap.procs.clone();
+            self.scan(snap);
+        }
+        let around = Around {
+            mapping: &self.mapping,
+            apps: &self.apps,
+            battery: &self.demo.then(demo_battery),
+            services: &Arc::<[Service]>::from([]),
+            fresh_trouble: false,
+            agents: &self.agents,
+            uptime: &|_| None,
+            cert_days: &|_| None,
+            muted: false,
+            step: self.step,
+        };
+        let state = Arc::new(build(snap, &around, self.last.as_deref()));
+        self.last = Some(state.clone());
+        self.hub.live.send_replace(Some(state));
+    }
+
+    fn scan(&mut self, snap: &Snapshot) {
+        let cores = snap.system.as_ref().map_or(1, |s| s.cores.len());
+        let mut apps = if self.demo {
+            demo_apps(&self.procs, cores)
+        } else {
+            self.scanner.scan(&self.procs, &windows(), cores)
+        };
+        self.ranking.sort(&mut apps);
+        for app in &mut apps {
+            app.cpu_pct = round(app.cpu_pct.min(100.0), 1);
+        }
+        self.apps = apps.into();
+    }
+}
+
+fn windows() -> Vec<Window> {
+    hypr::socket_dir()
+        .and_then(|dir| hypr::query(&dir, "j/clients").ok())
+        .and_then(|text| hypr::windows(&text))
+        .unwrap_or_default()
+}
+
+fn demo_battery() -> Battery {
+    Battery {
+        pct: Some(84.0),
+        charging: false,
+        power_w: Some(21.4),
+        health_pct: Some(91.0),
+    }
+}
+
+fn demo_apps(procs: &[ProcInfo], cores: usize) -> Vec<App> {
+    const KNOWN: [(&str, &str, &str, Kind); 6] = [
+        ("firefox", "Firefox", "firefox", Kind::Browser),
+        ("foot", "Terminal", "foot", Kind::Terminal),
+        ("nvim", "Neovim", "nvim", Kind::Editor),
+        ("node", "Node.js", "nodejs", Kind::Dev),
+        (
+            "cc1plus",
+            "C++ build",
+            "applications-development",
+            Kind::Dev,
+        ),
+        ("rsync", "Photo backup", "folder-sync", Kind::App),
+    ];
+    let mut system = App {
+        id: SYSTEM.into(),
+        name: "System".into(),
+        icon: "".into(),
+        kind: Kind::System,
+        cpu_pct: 0.0,
+        mem_bytes: 0,
+        procs: 0,
+        closable: false,
+        paused: false,
+        members: Arc::from([]),
+    };
+    let mut apps = Vec::new();
+    for p in procs {
+        let cpu_pct = p.cpu_pct / cores.max(1) as f32;
+        match KNOWN.iter().find(|(id, ..)| *id == p.name) {
+            Some((id, name, icon, kind)) => apps.push(App {
+                id: (*id).into(),
+                name: (*name).into(),
+                icon: (*icon).into(),
+                kind: *kind,
+                cpu_pct,
+                mem_bytes: p.mem_bytes,
+                procs: 1,
+                ..system.clone()
+            }),
+            None => {
+                system.cpu_pct += cpu_pct;
+                system.mem_bytes += p.mem_bytes;
+                system.procs += 1;
+            }
+        }
+    }
+    apps.push(system);
+    apps
+}

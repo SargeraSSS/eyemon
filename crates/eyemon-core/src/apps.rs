@@ -227,7 +227,7 @@ impl Victim {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct App {
     pub id: Arc<str>,
     pub name: Arc<str>,
@@ -238,6 +238,7 @@ pub struct App {
     pub procs: usize,
     pub closable: bool,
     pub paused: bool,
+    #[serde(skip)]
     pub members: Arc<[Victim]>,
 }
 

@@ -20,7 +20,7 @@ tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "signal"] }
 futures-util.workspace = true
 chrono.workspace = true
 notify-rust.workspace = true

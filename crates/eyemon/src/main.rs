@@ -12,6 +12,7 @@ mod pace;
 mod paths;
 mod presets;
 mod reload;
+mod serve;
 mod skins;
 mod theme;
 mod tui;
@@ -77,7 +78,7 @@ struct Cli {
     half_blocks: bool,
 
     /// Replace real sources with a simulated scenario: calm, overheat, leak, storm.
-    #[arg(long, value_name = "SCENARIO", hide = true)]
+    #[arg(long, value_name = "SCENARIO", global = true, hide = true)]
     simulate: Option<eyemon_sources::sim::Scenario>,
 
     /// Level of the technical log.
@@ -94,6 +95,15 @@ enum Command {
     Paths,
     /// Validate the config and exit.
     CheckConfig,
+    #[command(about = "Run without a terminal: serve the state to widgets over a socket")]
+    Serve {
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "Socket path, instead of $XDG_RUNTIME_DIR/eyemon.sock"
+        )]
+        socket: Option<PathBuf>,
+    },
     /// What happened around a moment: metrics and events from the history.
     History {
         /// The moment: now, -3h, 03:00, "yesterday 03:00", "2026-12-11 03:00".
@@ -191,6 +201,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 .map(|s| s.trim().to_owned())
                 .unwrap_or_else(|_| "this machine".to_owned());
             print!("{}", history_report::render(&store, from, to, &host)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Serve { socket }) => {
+            let (config, _) = load_config(&config_path, explicit)?;
+            let config = apply_overrides(config, &cli);
+            let socket = socket.clone().map_or_else(serve::default_socket, Ok)?;
+            let _log_guard = match cli.simulate {
+                Some(_) => None,
+                None => Some(logs::init(&paths.state_dir, &config.log)?),
+            };
+            serve::run(config, &paths, &socket, cli.simulate)?;
             Ok(ExitCode::SUCCESS)
         }
         None => {
