@@ -1,5 +1,6 @@
 mod app;
 mod cursor;
+mod engine;
 mod eye;
 mod history;
 mod history_report;
