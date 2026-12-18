@@ -4,8 +4,9 @@
 use std::time::{Duration, Instant};
 
 use crate::detect::fmt_value;
+use crate::health::Health;
 use crate::model::{Level, MetricId};
-use crate::reading::ProcInfo;
+use crate::reading::{ProcInfo, SourceId};
 use crate::state::Snapshot;
 
 /// A forecast looks at this much of the recent past.
@@ -42,6 +43,14 @@ pub fn read(snap: &Snapshot, now: Instant, step: Duration) -> Insight {
             detail: join([Some(t.reason.clone()), lasting.map(for_time)]),
         };
     }
+    // Old numbers say nothing about now, neither good nor bad.
+    if let Some((headline, detail)) = missing(snap) {
+        return Insight {
+            level: snap.level.max(Level::Alert),
+            headline,
+            detail,
+        };
+    }
     if let Some(metric) = snap.worst {
         let value = snap.value(metric).unwrap_or(0.0);
         return Insight {
@@ -50,6 +59,7 @@ pub fn read(snap: &Snapshot, now: Instant, step: Duration) -> Insight {
             detail: join([
                 culprit(snap, metric),
                 forecast.filter(|_| metric == MetricId::RamPct),
+                also(snap, metric),
                 lasting.map(for_time),
             ]),
         };
@@ -90,6 +100,42 @@ pub fn read(snap: &Snapshot, now: Instant, step: Duration) -> Insight {
                 .map(|d| format!("quiet for {}", span(d))),
         ]),
     }
+}
+
+/// Why there are no fresh numbers, if the system itself is not being read.
+fn missing(snap: &Snapshot) -> Option<(String, String)> {
+    let (_, health) = snap.health.iter().find(|(s, _)| *s == SourceId::System)?;
+    match health {
+        Health::Dead { silent_for } => Some((
+            "no fresh numbers".to_owned(),
+            format!("the system has not been read for {}", span(*silent_for)),
+        )),
+        Health::Failing { error } => Some(("cannot read the system".to_owned(), error.clone())),
+        Health::Unavailable { reason } => {
+            Some(("cannot read the system".to_owned(), reason.clone()))
+        }
+        Health::Starting | Health::Ok | Health::Stale { .. } => None,
+    }
+}
+
+/// What else is in trouble next to `worst`: "also RAM, GPU temp".
+fn also(snap: &Snapshot, worst: MetricId) -> Option<String> {
+    let mut others: Vec<(Level, MetricId)> = snap
+        .status
+        .iter()
+        .filter(|(m, s)| **m != worst && s.level >= Level::Alert)
+        .map(|(m, s)| (s.level, *m))
+        .collect();
+    // The worst first; equal ones keep the order of the metrics.
+    others.sort_by_key(|(level, _)| std::cmp::Reverse(*level));
+    let names: Vec<&str> = others.iter().take(2).map(|(_, m)| m.label()).collect();
+    (!names.is_empty()).then(|| {
+        let more = match others.len() - names.len() {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        format!("also {}{more}", names.join(", "))
+    })
 }
 
 /// A metric's name at the start of a sentence.
@@ -245,6 +291,76 @@ mod tests {
         assert_eq!(i.headline, "CPU at 99.0°C");
         assert_eq!(i.detail, "cc1plus keeps 9.2 cores busy · for 40 s");
         assert_eq!(i.level, Level::Critical);
+    }
+
+    fn status(level: Level) -> crate::detect::MetricStatus {
+        crate::detect::MetricStatus {
+            value: 0.0,
+            level,
+            z: 0.0,
+            anomalous: false,
+            since: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn other_troubles_are_named_worst_first() {
+        let mut s = snap();
+        s.level = Level::Critical;
+        s.worst = Some(MetricId::DiskFullest);
+        s.values.insert(MetricId::DiskFullest, 97.0);
+        for (m, l) in [
+            (MetricId::DiskFullest, Level::Critical),
+            (MetricId::CpuTemp, Level::Alert),
+            (MetricId::RamPct, Level::Calm),
+            (MetricId::GpuTemp, Level::Critical),
+        ] {
+            s.status.insert(m, status(l));
+        }
+        let now = Instant::now();
+        assert_eq!(read(&s, now, STEP).detail, "also GPU temp, CPU temp");
+        s.status.insert(MetricId::SwapRate, status(Level::Alert));
+        assert_eq!(
+            read(&s, now, STEP).detail,
+            "also GPU temp, CPU temp and 1 more"
+        );
+    }
+
+    #[test]
+    fn a_silent_source_is_not_calm() {
+        let mut s = snap();
+        s.worst = Some(MetricId::CpuTemp);
+        s.values.insert(MetricId::CpuTemp, 99.0);
+        let silent_for = Duration::from_secs(35);
+        s.health = vec![(SourceId::System, Health::Dead { silent_for })];
+        let i = read(&s, Instant::now(), STEP);
+        assert_eq!(i.headline, "no fresh numbers");
+        assert_eq!(i.detail, "the system has not been read for 35 s");
+        assert_eq!(i.level, Level::Alert);
+        // A GPU that is not there is nothing to talk about.
+        let reason = "no driver".to_owned();
+        s.worst = None;
+        s.health = vec![(SourceId::Gpu, Health::Unavailable { reason })];
+        assert_eq!(read(&s, Instant::now(), STEP).headline, "all calm");
+    }
+
+    #[test]
+    fn a_target_in_trouble_comes_before_this_machine() {
+        use crate::target::{Target, TargetUpdate};
+        let preset = crate::preset::Preset::default_preset();
+        let mut t = Target::host("vps", Duration::from_secs(5), &preset);
+        let now = Instant::now();
+        for _ in 0..3 {
+            t.on_update(TargetUpdate::Host(Err("ssh: no route to host".into())), now);
+        }
+        let mut s = snap();
+        s.targets = vec![t.status()].into();
+        s.worst_target = Some(0);
+        s.level = Level::Down;
+        s.level_since = Some(now);
+        let i = read(&s, now + Duration::from_secs(180), STEP);
+        assert_eq!(i.headline, "vps is down");
+        assert_eq!(i.detail, "ssh: no route to host · for 3 min");
     }
 
     #[test]
