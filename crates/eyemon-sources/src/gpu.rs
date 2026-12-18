@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use eyemon_core::reading::{GpuReading, GpuStats, Reading, SourceId};
 use nvml_wrapper::Nvml;
+use nvml_wrapper::bitmasks::device::ThrottleReasons;
 use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
 
 use crate::{Source, SourceError};
@@ -92,6 +93,13 @@ impl GpuSource {
             power_limit_w: dev.enforced_power_limit().ok().map(|mw| mw as f32 / 1000.0),
             clock_mhz: dev.clock_info(Clock::Graphics).ok(),
             processes: processes as u32,
+            throttled: dev.current_throttle_reasons().is_ok_and(|r| {
+                r.intersects(
+                    ThrottleReasons::HW_SLOWDOWN
+                        | ThrottleReasons::SW_THERMAL_SLOWDOWN
+                        | ThrottleReasons::HW_THERMAL_SLOWDOWN,
+                )
+            }),
         })
     }
 }

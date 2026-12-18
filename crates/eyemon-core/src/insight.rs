@@ -1,6 +1,3 @@
-//! What the numbers mean, in words: what is wrong, who is behind it, and what
-//! happens if it goes on. Pure functions of a [`Snapshot`].
-
 use std::time::{Duration, Instant};
 
 use crate::detect::fmt_value;
@@ -9,12 +6,9 @@ use crate::model::{Level, MetricId};
 use crate::reading::{ProcInfo, SourceId};
 use crate::state::Snapshot;
 
-/// A forecast looks at this much of the recent past.
 const TREND: Duration = Duration::from_secs(60);
-/// And is only worth saying when the end is this close.
 const HORIZON: Duration = Duration::from_secs(20 * 60);
 
-/// One thing worth saying, as a headline and an explanation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Insight {
     pub level: Level,
@@ -22,8 +16,6 @@ pub struct Insight {
     pub detail: String,
 }
 
-/// The most important thing about `snap` at `now`. `step` is the time between
-/// two points of the metric history.
 pub fn read(snap: &Snapshot, now: Instant, step: Duration) -> Insight {
     let lasting = snap
         .level_since
@@ -43,7 +35,6 @@ pub fn read(snap: &Snapshot, now: Instant, step: Duration) -> Insight {
             detail: join([Some(t.reason.clone()), lasting.map(for_time)]),
         };
     }
-    // Old numbers say nothing about now, neither good nor bad.
     if let Some((headline, detail)) = missing(snap) {
         return Insight {
             level: snap.level.max(Level::Alert),
@@ -102,7 +93,6 @@ pub fn read(snap: &Snapshot, now: Instant, step: Duration) -> Insight {
     }
 }
 
-/// Why there are no fresh numbers, if the system itself is not being read.
 fn missing(snap: &Snapshot) -> Option<(String, String)> {
     let (_, health) = snap.health.iter().find(|(s, _)| *s == SourceId::System)?;
     match health {
@@ -118,7 +108,6 @@ fn missing(snap: &Snapshot) -> Option<(String, String)> {
     }
 }
 
-/// What else is in trouble next to `worst`: "also RAM, GPU temp".
 fn also(snap: &Snapshot, worst: MetricId) -> Option<String> {
     let mut others: Vec<(Level, MetricId)> = snap
         .status
@@ -126,7 +115,6 @@ fn also(snap: &Snapshot, worst: MetricId) -> Option<String> {
         .filter(|(m, s)| **m != worst && s.level >= Level::Alert)
         .map(|(m, s)| (s.level, *m))
         .collect();
-    // The worst first; equal ones keep the order of the metrics.
     others.sort_by_key(|(level, _)| std::cmp::Reverse(*level));
     let names: Vec<&str> = others.iter().take(2).map(|(_, m)| m.label()).collect();
     (!names.is_empty()).then(|| {
@@ -138,7 +126,6 @@ fn also(snap: &Snapshot, worst: MetricId) -> Option<String> {
     })
 }
 
-/// A metric's name at the start of a sentence.
 fn name(metric: MetricId) -> &'static str {
     match metric {
         MetricId::CpuTemp => "CPU",
@@ -159,7 +146,6 @@ fn busiest(snap: &Snapshot, by: impl Fn(&ProcInfo) -> f32) -> Option<&ProcInfo> 
     snap.procs.iter().max_by(|a, b| by(a).total_cmp(&by(b)))
 }
 
-/// Who is most likely behind a metric.
 fn culprit(snap: &Snapshot, metric: MetricId) -> Option<String> {
     match metric {
         MetricId::CpuTotal | MetricId::CpuTemp => busiest(snap, |p| p.cpu_pct)
@@ -196,7 +182,6 @@ fn culprit(snap: &Snapshot, metric: MetricId) -> Option<String> {
     }
 }
 
-/// "RAM is full in ~4 min", when it grows steadily towards that.
 fn ram_forecast(snap: &Snapshot, step: Duration) -> Option<String> {
     let step_s = step.as_secs_f32().max(0.001);
     let n = (TREND.as_secs_f32() / step_s) as usize;
@@ -204,7 +189,6 @@ fn ram_forecast(snap: &Snapshot, step: Duration) -> Option<String> {
     let recent = history.get(history.len().checked_sub(n.max(10))?..)?;
     let (slope, fit) = trend(recent)?;
     let per_s = slope / step_s;
-    // Less than 1 % a minute, or a jumpy line, is not a trend.
     if per_s * 60.0 < 1.0 || fit < 0.9 {
         return None;
     }
@@ -212,7 +196,6 @@ fn ram_forecast(snap: &Snapshot, step: Duration) -> Option<String> {
     (eta <= HORIZON).then(|| format!("RAM is full in ~{}", span(eta)))
 }
 
-/// Least squares slope per point, and R².
 fn trend(values: &[f32]) -> Option<(f32, f32)> {
     let n = values.len() as f32;
     if values.len() < 2 {
@@ -233,7 +216,6 @@ fn for_time(d: Duration) -> String {
     format!("for {}", span(d))
 }
 
-/// `40 s`, `4 min`, `3 h`.
 fn span(d: Duration) -> String {
     match d.as_secs() {
         s @ 0..=89 => format!("{s} s"),
@@ -262,6 +244,7 @@ mod tests {
             mem_pct,
             name: name.into(),
             cmd: name.into(),
+            ..ProcInfo::default()
         }
     }
 
@@ -337,7 +320,6 @@ mod tests {
         assert_eq!(i.headline, "no fresh numbers");
         assert_eq!(i.detail, "the system has not been read for 35 s");
         assert_eq!(i.level, Level::Alert);
-        // A GPU that is not there is nothing to talk about.
         let reason = "no driver".to_owned();
         s.worst = None;
         s.health = vec![(SourceId::Gpu, Health::Unavailable { reason })];
@@ -365,7 +347,6 @@ mod tests {
 
     #[test]
     fn a_steady_leak_is_forecast() {
-        // 0.1 % a second from 50 %: 44 % left after a minute is 440 s.
         let s = with_ram((0..60).map(|i| 50.0 + 0.1 * i as f32));
         let i = read(&s, Instant::now(), STEP);
         assert_eq!(i.headline, "RAM is full in ~7 min");

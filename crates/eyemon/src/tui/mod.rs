@@ -426,6 +426,7 @@ mod tests {
             mem_pct: mem_gib / 16.0 * 100.0,
             name: name.into(),
             cmd: format!("/usr/bin/{name} --flag"),
+            ..ProcInfo::default()
         }
     }
 
@@ -486,6 +487,7 @@ mod tests {
                     power_limit_w: Some(115.0),
                     clock_mhz: Some(1700),
                     processes: 4,
+                    ..GpuStats::default()
                 })),
             ));
         }

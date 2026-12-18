@@ -1,10 +1,3 @@
-//! The flight recorder: the last minutes of everything eyemon showed, one
-//! frame a second, and a cursor that rewinds through them.
-//!
-//! A frame is a [`Snapshot`] without its histories; they are put together
-//! again from the frames before it, so a quarter of an hour stays small.
-//! Pure logic: time is passed in, and drawing is up to the caller.
-
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -14,11 +7,8 @@ use crate::reading::ProcInfo;
 use crate::state::Snapshot;
 use crate::target::{TARGET_HISTORY, TargetStatus};
 
-/// One frame per this much time.
 pub const EVERY: Duration = Duration::from_secs(1);
-/// A quarter of an hour.
 pub const KEEP: usize = 15 * 60;
-/// Processes kept per frame: the busiest ones, and the largest ones.
 const BUSIEST: usize = 30;
 const LARGEST: usize = 10;
 
@@ -30,23 +20,17 @@ struct Frame {
     snap: Snapshot,
 }
 
-/// A moment in the past, as the cursor sees it.
 #[derive(Debug, Clone)]
 pub struct View {
     pub snap: Arc<Snapshot>,
-    /// Wall clock of the frame.
     pub at: SystemTime,
-    /// The frame's "now", for everything that measures time since something.
     pub now: Instant,
-    /// How long before the newest frame it was.
     pub back: Duration,
 }
 
-/// One column of the timeline: the worst of the frames that fall into it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moment {
     pub level: Level,
-    /// The highest CPU load, percent.
     pub cpu_pct: f32,
 }
 
@@ -54,16 +38,10 @@ pub struct Flight {
     capacity: usize,
     every: Duration,
     frames: VecDeque<Frame>,
-    /// Number of the oldest frame kept; frames are numbered from 0 for good,
-    /// so the cursor stays on its frame while new ones arrive.
     first: u64,
-    /// When the next frame is due.
     due: Option<Instant>,
-    /// The frame being looked at; `None` is live.
     cursor: Option<u64>,
-    /// The last process list as it came, and what was kept of it.
     procs: Option<(Procs, Procs)>,
-    /// The frame rebuilt last, because it is asked for on every redraw.
     rebuilt: Option<(u64, Arc<Snapshot>)>,
 }
 
@@ -95,18 +73,14 @@ impl Flight {
         self.frames.is_empty()
     }
 
-    /// Time between two frames.
     pub fn every(&self) -> Duration {
         self.every
     }
 
-    /// Keeps the live `snap` if a frame is due; returns whether it was. Goes on
-    /// while rewound. Call it as often as convenient.
     pub fn record(&mut self, snap: &Snapshot, at: SystemTime, now: Instant) -> bool {
         if self.due.is_some_and(|due| now < due) {
             return false;
         }
-        // Steady even when the calls are not; after a pause, start over.
         self.due = Some(match self.due {
             Some(due) if now < due + self.every => due + self.every,
             _ => now + self.every,
@@ -121,7 +95,6 @@ impl Flight {
             now,
             snap: stripped,
         });
-        // The frame under the cursor is gone: the oldest one is the closest.
         self.cursor = self.cursor.map(|c| c.max(self.first));
         true
     }
@@ -135,7 +108,6 @@ impl Flight {
                 kept
             }
         };
-        // Events change rarely, but every snapshot carries its own copy.
         let last: Option<&Arc<[Event]>> = self.frames.back().map(|f| &f.snap.events);
         let events = match last {
             Some(last) if **last == *snap.events => last.clone(),
@@ -166,18 +138,15 @@ impl Flight {
         self.frames.get(number.checked_sub(self.first)? as usize)
     }
 
-    /// Whether the past is shown.
     pub fn is_rewound(&self) -> bool {
         self.cursor.is_some()
     }
 
-    /// Back to live.
     pub fn go_live(&mut self) {
         self.cursor = None;
         self.rebuilt = None;
     }
 
-    /// Goes back in time. Stops at the oldest frame.
     pub fn back(&mut self, by: Duration) {
         let Some(newest) = self.newest() else { return };
         let from = self.cursor.unwrap_or(newest);
@@ -185,13 +154,11 @@ impl Flight {
         self.cursor = Some(to);
     }
 
-    /// Goes forward in time; reaching the newest frame is live again.
     pub fn forward(&mut self, by: Duration) {
         let Some(from) = self.cursor else { return };
         self.look_at(from.saturating_add(self.frames_in(by)));
     }
 
-    /// At least one: a key press always moves.
     fn frames_in(&self, time: Duration) -> u64 {
         ((time.as_secs_f64() / self.every.as_secs_f64()).round() as u64).max(1)
     }
@@ -203,7 +170,6 @@ impl Flight {
         }
     }
 
-    /// The moment under the cursor; `None` when live.
     pub fn view(&mut self) -> Option<View> {
         let number = self.cursor?;
         let snap = match &self.rebuilt {
@@ -224,7 +190,6 @@ impl Flight {
         })
     }
 
-    /// Frame `number` with its histories, from the frames up to it.
     fn rebuild(&self, number: u64) -> Option<Snapshot> {
         let mut snap = self.frame(number)?.snap.clone();
         let upto = (number - self.first) as usize + 1;
@@ -240,8 +205,6 @@ impl Flight {
 
         let mut targets = snap.targets.to_vec();
         for (i, target) in targets.iter_mut().enumerate() {
-            // A target reports less often than frames are taken, and only a
-            // new answer is a new point.
             let mut answered = None;
             let mut history = Vec::new();
             for t in past().filter_map(|s| s.targets.get(i)) {
@@ -257,8 +220,6 @@ impl Flight {
         Some(snap)
     }
 
-    /// The whole recording in `n` columns, the newest frame in the last one;
-    /// `None` where nothing was recorded yet.
     pub fn timeline(&self, n: usize) -> Vec<Option<Moment>> {
         (0..n)
             .map(|column| {
@@ -278,14 +239,12 @@ impl Flight {
             .collect()
     }
 
-    /// Ages (0 is the newest frame) that fall into a column of `n`: `from..to`.
     fn ages(&self, column: usize, n: usize) -> (usize, usize) {
         let from_right = n - 1 - column;
         let from = from_right * self.capacity / n;
         (from, ((from_right + 1) * self.capacity / n).max(from + 1))
     }
 
-    /// The timeline column of the cursor; `None` when live.
     pub fn cursor_column(&self, n: usize) -> Option<usize> {
         let age = (self.newest()? - self.cursor?) as usize;
         (0..n).rev().find(|c| {
@@ -294,8 +253,6 @@ impl Flight {
         })
     }
 
-    /// Goes to a timeline column, e.g. one that was clicked. The last one is
-    /// live, and a column before the recording is its beginning.
     pub fn seek(&mut self, column: usize, n: usize) {
         let Some(newest) = self.newest().filter(|_| n > 0) else {
             return;
@@ -307,8 +264,6 @@ impl Flight {
         self.look_at(newest.saturating_sub(age as u64).max(self.first));
     }
 
-    /// CPU of the processes `which` picks, added up, in the last `n` frames up
-    /// to the cursor. 0 where they were not among the busiest.
     pub fn cpu_of(&self, n: usize, which: impl Fn(&ProcInfo) -> bool) -> Vec<f32> {
         let upto = match (self.cursor, self.newest()) {
             (Some(c), _) => (c - self.first) as usize + 1,
@@ -325,7 +280,6 @@ impl Flight {
     }
 }
 
-/// The busiest and the largest processes, in the order they came.
 fn keep_procs(procs: &[ProcInfo]) -> Procs {
     if procs.len() <= BUSIEST + LARGEST {
         return procs.into();
@@ -362,11 +316,10 @@ mod tests {
             mem_bytes: mem,
             mem_pct: 0.0,
             name: format!("p{pid}"),
-            cmd: String::new(),
+            ..ProcInfo::default()
         }
     }
 
-    /// A frame whose CPU load is its number.
     fn snap(i: u32) -> Snapshot {
         Snapshot {
             seq: u64::from(i),
@@ -376,7 +329,6 @@ mod tests {
         }
     }
 
-    /// `n` frames, one a second.
     fn recorded(capacity: usize, n: u32) -> (Flight, Instant) {
         let mut f = Flight::new(capacity, SEC);
         let t0 = Instant::now();
@@ -395,12 +347,10 @@ mod tests {
         let mut f = Flight::new(100, SEC);
         let t0 = Instant::now();
         let wall = SystemTime::now();
-        // 10 s at 30 fps, never exactly on a second.
         for i in 0..300u32 {
             f.record(&snap(i), wall, t0 + Duration::from_millis(33) * i);
         }
         assert_eq!(f.len(), 10);
-        // A long pause gives one frame, not a burst that catches up.
         let later = t0 + SEC * 60;
         assert!(f.record(&snap(0), wall, later));
         assert!(!f.record(&snap(0), wall, later + SEC / 2));
@@ -423,7 +373,6 @@ mod tests {
         assert!(!f.is_rewound(), "past the newest is live");
         f.forward(SEC);
         assert!(!f.is_rewound());
-        // The last step onto the newest frame is live too.
         f.back(SEC);
         f.forward(SEC);
         assert!(!f.is_rewound());
@@ -473,7 +422,6 @@ mod tests {
         );
     }
 
-    /// The same moment, live and rewound, through the real engine.
     #[test]
     fn a_rewound_frame_equals_what_was_live() {
         let preset = Preset::default_preset();
@@ -495,7 +443,6 @@ mod tests {
                     ..SystemReading::default()
                 }),
             });
-            // Less often than the frames, and failing for a while.
             if i % 3 == 0 {
                 e.on_msg(SourceMsg::Target {
                     index: api,
@@ -503,7 +450,7 @@ mod tests {
                     update: TargetUpdate::Check(CheckResult {
                         ok: !(9..21).contains(&i),
                         status: Some(200),
-                        latency_ms: 50.0, // the same answer twice is two points
+                        latency_ms: 50.0,
                         error: None,
                     }),
                 });
@@ -531,7 +478,6 @@ mod tests {
         let mut s = snap(1);
         s.events = vec![Event::note(Severity::Info, "eyemon", "hi")].into();
         f.record(&s, SystemTime::now(), t0);
-        // Equal, but its own copy, as the engine makes them.
         s.events = s.events.to_vec().into();
         f.record(&s, SystemTime::now(), t0 + SEC);
         let [a, b] = [&f.frames[0].snap, &f.frames[1].snap];
@@ -556,14 +502,12 @@ mod tests {
         let mut s = snap(20);
         s.level = Level::Critical;
         f.record(&s, SystemTime::now(), t0 + SEC * 20);
-        // 100 frames in 10 columns; 21 frames fill two and a bit.
         let line = f.timeline(10);
         assert!(line[..7].iter().all(Option::is_none));
         let m = |level, cpu_pct| Some(Moment { level, cpu_pct });
         assert_eq!(line[7], m(Level::Calm, 0.0));
         assert_eq!(line[8], m(Level::Calm, 10.0));
         assert_eq!(line[9], m(Level::Critical, 20.0));
-        // More columns than frames: every column still has its frame.
         assert!(f.timeline(250)[200..].iter().all(Option::is_some));
     }
 
@@ -574,7 +518,6 @@ mod tests {
             for column in 0..n - 1 {
                 f.seek(column, n);
                 let Some(landed) = f.cursor_column(n) else {
-                    // Several columns of the newest frame: all of them are live.
                     assert!(n > 100 && column >= n - 3, "column {column} of {n}");
                     continue;
                 };
