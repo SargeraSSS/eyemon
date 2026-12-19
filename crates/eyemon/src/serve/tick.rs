@@ -22,12 +22,10 @@ pub fn spawn(
     config: &Config,
     mapping: ResolvedMapping,
     snapshots: watch::Receiver<Arc<Snapshot>>,
-    demo: bool,
 ) -> Result<()> {
     let mut ticker = Ticker {
         hub,
         mapping,
-        demo,
         step: Duration::from_millis(config.sample_interval_ms),
         agents: config.agents.iter().map(|a| a.name.clone()).collect(),
         scanner: Scanner::default(),
@@ -58,7 +56,6 @@ pub fn spawn(
 struct Ticker {
     hub: Arc<Hub>,
     mapping: ResolvedMapping,
-    demo: bool,
     step: Duration,
     agents: Vec<String>,
     scanner: Scanner,
@@ -81,23 +78,24 @@ impl Ticker {
         let around = Around {
             mapping: &self.mapping,
             apps: &self.apps,
-            battery: &self.demo.then(demo_battery),
+            battery: &self.hub.demo.then(demo_battery),
             services: &Arc::<[Service]>::from([]),
             fresh_trouble: false,
             agents: &self.agents,
             uptime: &|_| None,
             cert_days: &|_| None,
-            muted: false,
+            muted: self.hub.is_muted(),
             step: self.step,
         };
         let state = Arc::new(build(snap, &around, self.last.as_deref()));
         self.last = Some(state.clone());
+        self.hub.ring().push(&state);
         self.hub.live.send_replace(Some(state));
     }
 
     fn scan(&mut self, snap: &Snapshot) {
         let cores = snap.system.as_ref().map_or(1, |s| s.cores.len());
-        let mut apps = if self.demo {
+        let mut apps = if self.hub.demo {
             demo_apps(&self.procs, cores)
         } else {
             self.scanner.scan(&self.procs, &windows(), cores)

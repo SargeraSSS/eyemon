@@ -1,12 +1,15 @@
 mod client;
+mod ring;
 mod tick;
 mod wire;
 
 use std::io::ErrorKind;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use eyemon_core::config::Config;
@@ -19,16 +22,55 @@ use tokio::sync::{broadcast, watch};
 
 use crate::engine::{hostname, spawn_state};
 use crate::paths::Paths;
-use wire::State;
+use ring::Ring;
+use wire::{State, unix_ms};
 
 const VERSION: u32 = 1;
 const HISTORY_MINUTES: u32 = 5;
+const MAX_MUTE_MINUTES: f64 = 7.0 * 24.0 * 60.0;
 
 pub struct Hub {
     live: watch::Sender<Option<Arc<State>>>,
     clients: AtomicUsize,
     quiet: Arc<AtomicBool>,
+    ring: Mutex<Ring>,
+    muted_until: AtomicI64,
+    demo: bool,
     hello: Value,
+}
+
+impl Hub {
+    fn new(host: &str, demo: bool) -> Self {
+        let os = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+        Hub {
+            live: watch::Sender::new(None),
+            clients: AtomicUsize::new(0),
+            quiet: Arc::new(AtomicBool::new(true)),
+            ring: Mutex::default(),
+            muted_until: AtomicI64::new(0),
+            demo,
+            hello: json!({
+                "type": "hello",
+                "version": VERSION,
+                "host": host,
+                "distro": distro(&os),
+            }),
+        }
+    }
+
+    fn ring(&self) -> MutexGuard<'_, Ring> {
+        self.ring.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn mute(&self, minutes: f64) {
+        let minutes = minutes.clamp(0.0, MAX_MUTE_MINUTES);
+        let until = unix_ms(SystemTime::now()) + (minutes * 60_000.0) as i64;
+        self.muted_until.store(until, Ordering::Relaxed);
+    }
+
+    fn is_muted(&self) -> bool {
+        self.muted_until.load(Ordering::Relaxed) > unix_ms(SystemTime::now())
+    }
 }
 
 pub fn default_socket() -> Result<PathBuf> {
@@ -75,17 +117,7 @@ async fn serve(
     } else {
         hostname()
     };
-    let hub = Arc::new(Hub {
-        live: watch::Sender::new(None),
-        clients: AtomicUsize::new(0),
-        quiet: Arc::new(AtomicBool::new(true)),
-        hello: json!({
-            "type": "hello",
-            "version": VERSION,
-            "host": host,
-            "distro": distro(&std::fs::read_to_string("/etc/os-release").unwrap_or_default()),
-        }),
-    });
+    let hub = Arc::new(Hub::new(&host, simulate.is_some()));
     let (events, _) = broadcast::channel::<SysEvent>(64);
     let (_preset_tx, preset_rx) = watch::channel(preset);
     let snapshots = spawn_state(
@@ -98,7 +130,7 @@ async fn serve(
     if let Some(note) = note {
         let _ = events.send(SysEvent::note(Severity::Warn, "eyemon", note));
     }
-    tick::spawn(hub.clone(), &config, mapping, snapshots, simulate.is_some())?;
+    tick::spawn(hub.clone(), &config, mapping, snapshots)?;
     tracing::info!(socket = %socket.display(), "serving");
 
     let mut term = signal(SignalKind::terminate())?;
@@ -313,6 +345,117 @@ mod tests {
         while bad.next().await.is_some() {}
         good.next_of("state").await;
         good.next_of("state").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_simulation_refuses_signals_and_rewinds() {
+        let (_dir, socket) = demo(Scenario::Calm).await;
+        let mut peer = Peer::connect(&socket).await;
+        let first = peer.next_of("state").await;
+        for cmd in ["close", "kill", "pause", "resume", "nice"] {
+            for app in ["firefox", "system", "nobody"] {
+                peer.send(&json!({"req": 1, "cmd": cmd, "app": app}).to_string())
+                    .await;
+                assert_eq!(peer.next_of("reply").await["ok"], false, "{cmd} {app}");
+            }
+        }
+        peer.send(r#"{"req":2,"cmd":"mute","minutes":60}"#).await;
+        assert_eq!(peer.next_of("reply").await["ok"], true);
+        peer.next_of("state").await;
+        assert_eq!(peer.next_of("state").await["muted"], true);
+
+        let at = first["at"].as_i64().unwrap();
+        for (seek, expected) in [(at as f64 + 0.5, at), (0.0, at)] {
+            peer.send(&json!({"req": 3, "cmd": "seek", "at": seek}).to_string())
+                .await;
+            assert_eq!(peer.next_of("reply").await["ok"], true);
+            for _ in 0..2 {
+                let past = peer.next().await.unwrap();
+                assert_eq!(
+                    (&past["at"], &past["live"]),
+                    (&json!(expected), &json!(false))
+                );
+                assert_eq!(past["cpu"], first["cpu"]);
+                assert_eq!(past["apps"], first["apps"]);
+            }
+        }
+        peer.send(r#"{"req":4,"cmd":"seek","at":null}"#).await;
+        peer.next_of("reply").await;
+        let now = peer.next().await.unwrap();
+        assert_eq!(now["live"], true);
+        assert!(now["at"].as_i64().unwrap() > at);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn close_reaches_the_app_that_was_shown() {
+        use eyemon_core::apps::{Catalog, Entry, Member, group};
+        use eyemon_sources::terminate::Stat;
+        use std::os::unix::process::ExitStatusExt;
+
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        while Stat::read(child.id()).is_none_or(|s| s.name != "sleep") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let entry = "[Desktop Entry]\nName=Sleep\nExec=sleep\n";
+        let catalog = Catalog::new(vec![Entry::parse("sleep", entry).unwrap()]);
+        let member = Member {
+            pid: child.id(),
+            start: Stat::read(child.id()).unwrap().start,
+            name: "sleep",
+            cmd: "sleep 60",
+            cgroup: "/app-sleep-1.scope",
+            mine: true,
+            ..Member::default()
+        };
+
+        let hub = Arc::new(Hub::new("test", false));
+        let preset = eyemon_core::preset::Preset::default_preset();
+        let state = wire::build(
+            &eyemon_core::state::Snapshot::default(),
+            &wire::Around {
+                mapping: &preset.resolved_mapping().unwrap(),
+                apps: &group(&[member], &[], &catalog, 1).into(),
+                battery: &None,
+                services: &Arc::from([]),
+                fresh_trouble: false,
+                agents: &[],
+                uptime: &|_| None,
+                cert_days: &|_| None,
+                muted: false,
+                step: Duration::from_secs(1),
+            },
+            None,
+        );
+        hub.ring().push(&state);
+        hub.live.send_replace(Some(Arc::new(state)));
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        tokio::spawn(client::serve(theirs, hub));
+        let (reader, writer) = ours.into_split();
+        let lines = BufReader::new(reader).lines();
+        let mut peer = Peer { lines, writer };
+        peer.next_of("state").await;
+
+        peer.send(r#"{"cmd":"seek","at":0}"#).await;
+        assert_eq!(peer.next_of("state").await["live"], false);
+        peer.send(r#"{"req":1,"cmd":"close","app":"sleep"}"#).await;
+        let reply = peer.next_of("reply").await;
+        assert!(
+            reply["error"].as_str().unwrap().contains("the past"),
+            "{reply}"
+        );
+        assert!(child.try_wait().unwrap().is_none());
+
+        peer.send(r#"{"cmd":"seek","at":null}"#).await;
+        peer.next_of("state").await;
+        peer.send(r#"{"req":2,"cmd":"close","app":"sleep"}"#).await;
+        assert_eq!(
+            peer.next_of("reply").await,
+            json!({"type": "reply", "req": 2, "ok": true})
+        );
+        assert_eq!(child.wait().unwrap().signal(), Some(15));
     }
 
     #[test]

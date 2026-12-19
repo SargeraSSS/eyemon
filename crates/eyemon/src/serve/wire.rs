@@ -19,7 +19,7 @@ const EVENTS: usize = 20;
 pub struct State {
     pub at: i64,
     pub live: bool,
-    pub level: &'static str,
+    pub level: Level,
     pub since: i64,
     pub muted: bool,
     pub insight: Arc<Insight>,
@@ -41,7 +41,7 @@ pub struct State {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Insight {
-    pub level: &'static str,
+    pub level: Level,
     pub headline: String,
     pub detail: String,
 }
@@ -126,7 +126,7 @@ pub struct Art {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Status {
-    pub level: &'static str,
+    pub level: Level,
     pub anomalous: bool,
 }
 
@@ -134,7 +134,7 @@ pub struct Status {
 pub struct Target {
     pub name: Arc<str>,
     pub kind: &'static str,
-    pub level: &'static str,
+    pub level: Level,
     pub reason: String,
     pub latency_ms: Option<f32>,
     pub uptime_pct: Option<f32>,
@@ -145,7 +145,7 @@ pub struct Target {
 pub struct Service {
     pub name: String,
     pub kind: &'static str,
-    pub level: &'static str,
+    pub level: Level,
     pub reason: String,
 }
 
@@ -219,7 +219,7 @@ pub fn build(snap: &Snapshot, around: &Around<'_>, last: Option<&State>) -> Stat
         .iter()
         .map(|(m, s)| {
             let status = Status {
-                level: s.level.label(),
+                level: s.level,
                 anomalous: s.anomalous,
             };
             (m.key(), status)
@@ -229,10 +229,8 @@ pub fn build(snap: &Snapshot, around: &Around<'_>, last: Option<&State>) -> Stat
     State {
         at,
         live: true,
-        level: level.label(),
-        since: last
-            .filter(|l| l.level == level.label())
-            .map_or(at, |l| l.since),
+        level,
+        since: last.filter(|l| l.level == level).map_or(at, |l| l.since),
         muted: around.muted,
         insight: match last {
             Some(l) if *l.insight == insight => l.insight.clone(),
@@ -385,7 +383,7 @@ fn target(t: &TargetStatus, around: &Around<'_>) -> Target {
     Target {
         name: t.name.clone(),
         kind,
-        level: t.level.label(),
+        level: t.level,
         reason: if t.level == Level::Calm && !t.waiting {
             String::new()
         } else {
@@ -424,7 +422,7 @@ fn insight(snap: &Snapshot, around: &Around<'_>, level: Level, now: Instant) -> 
     {
         let others: Vec<&str> = rest.iter().map(|s| s.name.as_str()).collect();
         return Insight {
-            level: level.max(Level::Alert).label(),
+            level: level.max(Level::Alert),
             headline: format!("{} {}", first.name, first.reason),
             detail: if others.is_empty() {
                 format!("{} service", first.kind)
@@ -434,7 +432,7 @@ fn insight(snap: &Snapshot, around: &Around<'_>, level: Level, now: Instant) -> 
         };
     }
     Insight {
-        level: read.level.label(),
+        level: read.level,
         headline: read.headline,
         detail: read.detail,
     }
