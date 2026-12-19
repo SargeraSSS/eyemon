@@ -300,22 +300,26 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     };
 
     let (events_tx, _) = broadcast::channel::<SysEvent>(64);
+    let served =
+        crate::serve::default_socket().is_ok_and(|socket| crate::serve::is_running(&socket));
     // A simulation must not leave fake incidents in the real journal, and a
     // wallpaper would write every event a second time next to the main eyemon.
-    if opts.simulate.is_none() && !opts.wallpaper {
+    if opts.simulate.is_none() && !opts.wallpaper && !served {
         spawn_journal(paths.state_dir.clone(), events_tx.subscribe())?;
     }
     let notify_on = Arc::new(AtomicBool::new(
         config.notifications && !opts.no_notify && !opts.wallpaper,
     ));
     let (notify_tx, notify_rx) = watch::channel(preset.notify.clone());
-    crate::notifier::spawn(
-        events_tx.subscribe(),
-        notify_rx,
-        notify_on.clone(),
-        host.clone(),
-    )
-    .context("cannot start the notifier")?;
+    if !served || opts.simulate.is_some() {
+        crate::notifier::spawn(
+            events_tx.subscribe(),
+            notify_rx,
+            notify_on.clone(),
+            host.clone(),
+        )
+        .context("cannot start the notifier")?;
+    }
 
     let (preset_tx, preset_rx) = watch::channel(preset.clone());
     let eco_flag = Arc::new(AtomicBool::new(false));
@@ -333,7 +337,7 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
     spawn_daily_prune(paths.clone(), config.clone());
     // A simulation must not end up in the history either.
     let (recorder, history_error) =
-        if config.history.enabled && opts.simulate.is_none() && !opts.wallpaper {
+        if config.history.enabled && opts.simulate.is_none() && !opts.wallpaper && !served {
             match crate::history::spawn(
                 &paths.state_dir.join(crate::history::FILE),
                 config.history.days,
