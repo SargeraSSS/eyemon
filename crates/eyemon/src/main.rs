@@ -11,6 +11,7 @@ mod notifier;
 mod pace;
 mod paths;
 mod presets;
+mod records;
 mod reload;
 mod serve;
 mod skins;
@@ -21,6 +22,7 @@ mod zen;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -219,7 +221,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let config = apply_overrides(config, &cli);
             let _log_guard = logs::init(&paths.state_dir, &config.log)?;
             tracing::info!(version = env!("CARGO_PKG_VERSION"), preset = %config.preset, "eyemon started");
-            prune_logs(&paths, &config);
+            clean_storage(&paths, &config, None);
             let opts = app::RunOptions {
                 fps: cli.fps,
                 calm_motion: cli.calm_motion,
@@ -236,18 +238,34 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
 }
 
-/// Applies the log retention policy. Failing to prune is logged, never fatal.
-fn prune_logs(paths: &Paths, config: &Config) {
-    let policy = logs::RetentionPolicy::from(&config.log);
-    match logs::prune(&paths.state_dir, policy, std::time::SystemTime::now()) {
-        Ok(report) if report.deleted.is_empty() => {}
-        Ok(report) => tracing::info!(
-            deleted = report.deleted.len(),
-            freed_bytes = report.freed_bytes,
-            kept_bytes = report.kept_bytes,
-            "pruned old logs"
-        ),
-        Err(err) => tracing::warn!(%err, "cannot prune old logs"),
+fn clean_storage(paths: &Paths, config: &Config, store: Option<&mut history::Store>) {
+    let cap = u64::from(config.history.max_mb) * 1024 * 1024 / 10 * 9;
+    let days = Duration::from_secs(u64::from(config.history.days) * 24 * 60 * 60);
+    let mut policy = logs::RetentionPolicy::from(&config.log);
+    policy.max_age = policy.max_age.min(days);
+    policy.max_total_bytes = policy.max_total_bytes.min(cap / 2);
+    let logs = match logs::prune(&paths.state_dir, policy, SystemTime::now()) {
+        Ok(report) => {
+            if !report.deleted.is_empty() {
+                tracing::info!(
+                    deleted = report.deleted.len(),
+                    freed_bytes = report.freed_bytes,
+                    kept_bytes = report.kept_bytes,
+                    "pruned old logs"
+                );
+            }
+            report.kept_bytes
+        }
+        Err(err) => {
+            tracing::warn!(%err, "cannot prune old logs");
+            0
+        }
+    };
+    if let Some(store) = store {
+        let left = cap.saturating_sub(logs);
+        if let Err(err) = store.clean(history::unix_now(), config.history.days, left) {
+            tracing::warn!(%err, "cannot clean the history");
+        }
     }
 }
 

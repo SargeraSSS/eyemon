@@ -1,26 +1,30 @@
 mod client;
+mod keep;
+mod past;
 mod ring;
 mod tick;
 mod wire;
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use eyemon_core::config::Config;
-use eyemon_core::model::{Event as SysEvent, Severity};
+use eyemon_core::model::{Event as SysEvent, MetricId, Severity};
 use eyemon_sources::sim::Scenario;
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{broadcast, watch};
 
-use crate::engine::{hostname, spawn_state};
+use crate::engine::{hostname, spawn_journal, spawn_state};
+use crate::history::{self, Store};
 use crate::paths::Paths;
 use ring::Ring;
 use wire::{State, unix_ms};
@@ -29,24 +33,32 @@ const VERSION: u32 = 1;
 const HISTORY_MINUTES: u32 = 5;
 const MAX_MUTE_MINUTES: f64 = 7.0 * 24.0 * 60.0;
 
+type Usual = HashMap<MetricId, (Instant, Option<[f64; 2]>)>;
+
 pub struct Hub {
     live: watch::Sender<Option<Arc<State>>>,
     clients: AtomicUsize,
     quiet: Arc<AtomicBool>,
     ring: Mutex<Ring>,
+    store: Mutex<Store>,
+    usual: Mutex<Usual>,
+    stop: AtomicBool,
     muted_until: AtomicI64,
     demo: bool,
     hello: Value,
 }
 
 impl Hub {
-    fn new(host: &str, demo: bool) -> Self {
+    fn new(host: &str, demo: bool, store: Store) -> Self {
         let os = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
         Hub {
             live: watch::Sender::new(None),
             clients: AtomicUsize::new(0),
             quiet: Arc::new(AtomicBool::new(true)),
             ring: Mutex::default(),
+            store: Mutex::new(store),
+            usual: Mutex::default(),
+            stop: AtomicBool::new(false),
             muted_until: AtomicI64::new(0),
             demo,
             hello: json!({
@@ -60,6 +72,14 @@ impl Hub {
 
     fn ring(&self) -> MutexGuard<'_, Ring> {
         self.ring.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn usual(&self) -> MutexGuard<'_, Usual> {
+        self.usual.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn mute(&self, minutes: f64) {
@@ -117,8 +137,14 @@ async fn serve(
     } else {
         hostname()
     };
-    let hub = Arc::new(Hub::new(&host, simulate.is_some()));
+    let demo = simulate.is_some();
     let (events, _) = broadcast::channel::<SysEvent>(64);
+    let (store, trouble) = open_store(&config, paths, demo)?;
+    if !demo {
+        spawn_journal(paths.state_dir.clone(), events.subscribe())?;
+    }
+    let hub = Arc::new(Hub::new(&host, demo, store));
+    let keeper = keep::Keeper::new(events.subscribe());
     let (_preset_tx, preset_rx) = watch::channel(preset);
     let snapshots = spawn_state(
         &config,
@@ -127,10 +153,17 @@ async fn serve(
         hub.quiet.clone(),
         events.clone(),
     )?;
-    if let Some(note) = note {
+    for note in [note, trouble].into_iter().flatten() {
         let _ = events.send(SysEvent::note(Severity::Warn, "eyemon", note));
     }
-    tick::spawn(hub.clone(), &config, mapping, snapshots)?;
+    let ticker = tick::spawn(
+        hub.clone(),
+        config,
+        paths.clone(),
+        mapping,
+        snapshots,
+        keeper,
+    )?;
     tracing::info!(socket = %socket.display(), "serving");
 
     let mut term = signal(SignalKind::terminate())?;
@@ -151,8 +184,26 @@ async fn serve(
         }
     }
     let _ = std::fs::remove_file(socket);
+    hub.stop.store(true, Ordering::Relaxed);
+    let _ = tokio::task::spawn_blocking(|| ticker.join()).await;
     tracing::info!("stopped");
     Ok(())
+}
+
+fn open_store(config: &Config, paths: &Paths, demo: bool) -> Result<(Store, Option<String>)> {
+    if demo || !config.history.enabled {
+        return Ok((Store::in_memory()?, None));
+    }
+    match Store::open(&paths.state_dir.join(history::FILE)) {
+        Ok(store) => {
+            store.close_left_open()?;
+            Ok((store, None))
+        }
+        Err(err) => Ok((
+            Store::in_memory()?,
+            Some(format!("history is kept in memory only: {err:#}")),
+        )),
+    }
 }
 
 fn bind(socket: &Path) -> Result<UnixListener> {
@@ -387,6 +438,46 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn questions_get_answers_of_their_own_type() {
+        let (_dir, socket) = demo(Scenario::Calm).await;
+        let mut peer = Peer::connect(&socket).await;
+        let first = peer.next_of("state").await["at"].as_i64().unwrap();
+        peer.next_of("state").await;
+        let history = json!({
+            "req": 5, "cmd": "history", "metric": "cpu_total",
+            "from": first, "to": first + 3_600_000, "points": 60
+        });
+        peer.send(&history.to_string()).await;
+        let answer = peer.next_of("history").await;
+        assert_eq!((&answer["req"], &answer["band"]), (&json!(5), &Value::Null));
+        assert_eq!(answer["metric"], "cpu_total");
+        let point = answer["points"][0].as_array().unwrap();
+        assert_eq!((point.len(), &point[0]), (3, &json!(first)));
+
+        peer.send(&history.to_string().replace("cpu_total", "cpu_cores"))
+            .await;
+        let answer = peer.next_of("history").await;
+        assert_eq!(answer["points"][0][1].as_array().unwrap().len(), 12);
+        peer.send(&history.to_string().replace("cpu_total", "target:api"))
+            .await;
+        let answer = peer.next_of("history").await;
+        assert!(answer["points"][0][1].as_f64().unwrap() > 50.0);
+
+        for (cmd, key) in [
+            ("incidents", "items"),
+            ("sessions", "items"),
+            ("week", "incidents"),
+        ] {
+            peer.send(&json!({"req": 6, "cmd": cmd}).to_string()).await;
+            let answer = peer.next_of(cmd).await;
+            assert_eq!(answer["req"], 6);
+            assert!(answer.get(key).is_some(), "{answer}");
+        }
+        peer.send(r#"{"req":7,"cmd":"incident","id":99}"#).await;
+        assert_eq!(peer.next_of("reply").await["ok"], false);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn close_reaches_the_app_that_was_shown() {
         use eyemon_core::apps::{Catalog, Entry, Member, group};
         use eyemon_sources::terminate::Stat;
@@ -411,7 +502,7 @@ mod tests {
             ..Member::default()
         };
 
-        let hub = Arc::new(Hub::new("test", false));
+        let hub = Arc::new(Hub::new("test", false, Store::in_memory().unwrap()));
         let preset = eyemon_core::preset::Preset::default_preset();
         let state = wire::build(
             &eyemon_core::state::Snapshot::default(),
@@ -429,7 +520,7 @@ mod tests {
             },
             None,
         );
-        hub.ring().push(&state);
+        hub.ring().push(&state, &Default::default());
         hub.live.send_replace(Some(Arc::new(state)));
         let (ours, theirs) = UnixStream::pair().unwrap();
         tokio::spawn(client::serve(theirs, hub));

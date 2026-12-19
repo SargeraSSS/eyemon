@@ -210,7 +210,12 @@ pub fn spawn_daily_prune(paths: Paths, config: Config) {
         daily.tick().await;
         loop {
             daily.tick().await;
-            crate::prune_logs(&paths, &config);
+            let file = paths.state_dir.join(crate::history::FILE);
+            let mut store = file
+                .exists()
+                .then(|| crate::history::Store::open(&file).ok())
+                .flatten();
+            crate::clean_storage(&paths, &config, store.as_mut());
         }
     });
 }

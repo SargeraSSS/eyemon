@@ -1,8 +1,9 @@
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use anyhow::Context;
 use eyemon_core::apps::{Origin, choose};
 use eyemon_sources::terminate::{Action, act};
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,8 @@ use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
 
 use super::Hub;
-use super::wire::State;
+use super::past;
+use super::wire::{State, unix_ms};
 
 const MAX_LINE: usize = 4096;
 const MAX_CLIENTS: usize = 32;
@@ -38,13 +40,68 @@ pub async fn serve(stream: UnixStream, hub: Arc<Hub>) {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
 enum Command {
-    Close { app: String },
-    Kill { app: String },
-    Pause { app: String },
-    Resume { app: String },
-    Nice { app: String },
-    Mute { minutes: f64 },
-    Seek { at: Option<f64> },
+    Close {
+        app: String,
+    },
+    Kill {
+        app: String,
+    },
+    Pause {
+        app: String,
+    },
+    Resume {
+        app: String,
+    },
+    Nice {
+        app: String,
+    },
+    Mute {
+        minutes: f64,
+    },
+    Seek {
+        at: Option<f64>,
+    },
+    History {
+        metric: String,
+        from: f64,
+        to: f64,
+        points: Option<f64>,
+    },
+    Incidents,
+    Incident {
+        id: i64,
+    },
+    Sessions,
+    Week,
+}
+
+fn look_up(hub: &Hub, question: &Command) -> anyhow::Result<Value> {
+    let now = unix_ms(SystemTime::now());
+    Ok(match question {
+        Command::History {
+            metric,
+            from,
+            to,
+            points,
+        } => {
+            let mut answer = past::history(hub, metric, *from, *to, *points, now)?;
+            answer["type"] = "history".into();
+            answer["metric"] = metric.as_str().into();
+            answer
+        }
+        Command::Incidents => json!({"type": "incidents", "items": hub.store().incidents()?}),
+        Command::Incident { id } => {
+            let (item, states) = hub.store().incident(*id)?.context("no such incident")?;
+            json!({"type": "incident", "item": item, "states": states})
+        }
+        Command::Sessions => json!({"type": "sessions", "items": hub.store().sessions()?}),
+        Command::Week => {
+            let mut answer = serde_json::to_value(hub.store().week(now / 1000)?)?;
+            answer["type"] = "week".into();
+            answer
+        }
+        _ => anyhow::bail!("not a question"),
+    })
 }
 
 struct Client {
@@ -131,6 +188,19 @@ impl Client {
                 self.seek = at.map(|at| at as i64);
                 self.reply(req, Ok(())).await?;
                 return self.show(hub).await;
+            }
+            question => {
+                let hub = hub.clone();
+                let answer = tokio::task::spawn_blocking(move || look_up(&hub, &question))
+                    .await
+                    .map_err(io::Error::other)?;
+                match answer {
+                    Ok(mut answer) => {
+                        answer["req"] = req.clone();
+                        return self.send(&answer).await;
+                    }
+                    Err(err) => Err(format!("{err:#}")),
+                }
             }
         };
         self.reply(req, result).await

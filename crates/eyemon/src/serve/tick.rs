@@ -1,10 +1,13 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use eyemon_core::apps::{App, Kind, Ranking, SYSTEM, Window};
 use eyemon_core::config::Config;
+use eyemon_core::model::Level;
 use eyemon_core::preset::ResolvedMapping;
 use eyemon_core::reading::ProcInfo;
 use eyemon_core::state::Snapshot;
@@ -12,17 +15,23 @@ use eyemon_sources::apps::Scanner;
 use tokio::sync::watch;
 
 use super::Hub;
+use super::keep::Keeper;
 use super::wire::{Around, Battery, Service, State, build, round};
 use crate::hypr;
+use crate::paths::Paths;
 
 const EVERY: Duration = Duration::from_secs(1);
+const UPTIME_EVERY: Duration = Duration::from_secs(1800);
+const CLEAN_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 pub fn spawn(
     hub: Arc<Hub>,
-    config: &Config,
+    config: Config,
+    paths: Paths,
     mapping: ResolvedMapping,
     snapshots: watch::Receiver<Arc<Snapshot>>,
-) -> Result<()> {
+    keeper: Keeper,
+) -> Result<JoinHandle<()>> {
     let mut ticker = Ticker {
         hub,
         mapping,
@@ -33,12 +42,17 @@ pub fn spawn(
         procs: Arc::from([]),
         apps: Arc::from([]),
         last: None,
+        uptime: Uptime::default(),
+        keeper,
+        config,
+        paths,
+        cleaned: None,
     };
     std::thread::Builder::new()
         .name("eyemon-tick".into())
         .spawn(move || {
             let mut next = Instant::now();
-            while snapshots.has_changed().is_ok() {
+            while snapshots.has_changed().is_ok() && !ticker.hub.stop.load(Ordering::Relaxed) {
                 let snap = snapshots.borrow().clone();
                 if snap.system.is_none() {
                     std::thread::sleep(Duration::from_millis(50));
@@ -48,9 +62,9 @@ pub fn spawn(
                 next = (next + EVERY).max(Instant::now());
                 std::thread::sleep(next.saturating_duration_since(Instant::now()));
             }
+            ticker.finish();
         })
-        .context("cannot start the ticker")?;
-    Ok(())
+        .context("cannot start the ticker")
 }
 
 struct Ticker {
@@ -63,6 +77,42 @@ struct Ticker {
     procs: Arc<[ProcInfo]>,
     apps: Arc<[App]>,
     last: Option<Arc<State>>,
+    uptime: Uptime,
+    keeper: Keeper,
+    config: Config,
+    paths: Paths,
+    cleaned: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Uptime {
+    stored: HashMap<String, f32>,
+    read: Option<Instant>,
+    seen: HashMap<Arc<str>, (u32, u32)>,
+}
+
+impl Uptime {
+    fn update(&mut self, snap: &Snapshot, hub: &Hub) {
+        for t in snap.targets.iter().filter(|t| !t.waiting) {
+            let (up, all) = self.seen.entry(t.name.clone()).or_default();
+            *up += u32::from(t.level != Level::Down);
+            *all += 1;
+        }
+        if !snap.targets.is_empty() && self.read.is_none_or(|at| at.elapsed() >= UPTIME_EVERY) {
+            self.read = Some(Instant::now());
+            match hub.store().uptime() {
+                Ok(stored) => self.stored = stored,
+                Err(err) => tracing::warn!(%err, "cannot read the uptime"),
+            }
+        }
+    }
+
+    fn of(&self, target: &str) -> Option<f32> {
+        self.stored.get(target).copied().or_else(|| {
+            let (up, all) = self.seen.get(target)?;
+            Some(*up as f32 / *all as f32 * 100.0)
+        })
+    }
 }
 
 impl Ticker {
@@ -75,6 +125,7 @@ impl Ticker {
             self.procs = snap.procs.clone();
             self.scan(snap);
         }
+        self.uptime.update(snap, &self.hub);
         let around = Around {
             mapping: &self.mapping,
             apps: &self.apps,
@@ -82,15 +133,38 @@ impl Ticker {
             services: &Arc::<[Service]>::from([]),
             fresh_trouble: false,
             agents: &self.agents,
-            uptime: &|_| None,
+            uptime: &|name| self.uptime.of(name),
             cert_days: &|_| None,
             muted: self.hub.is_muted(),
             step: self.step,
         };
         let state = Arc::new(build(snap, &around, self.last.as_deref()));
         self.last = Some(state.clone());
-        self.hub.ring().push(&state);
+        self.keep(snap, &state);
+        self.hub.ring().push(&state, &snap.values);
         self.hub.live.send_replace(Some(state));
+    }
+
+    fn keep(&mut self, snap: &Snapshot, state: &State) {
+        let mut store = self.hub.store();
+        if self.cleaned.is_none_or(|at| at.elapsed() >= CLEAN_EVERY) {
+            self.cleaned = Some(Instant::now());
+            if !self.hub.demo {
+                crate::clean_storage(&self.paths, &self.config, Some(&mut store));
+            }
+        }
+        let ring = self.hub.ring();
+        if let Err(err) = self.keeper.record(snap, state, &ring, &mut store) {
+            tracing::warn!(%err, "cannot write the history");
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Some(last) = &self.last
+            && let Err(err) = self.keeper.finish(last.at, &mut self.hub.store())
+        {
+            tracing::warn!(%err, "cannot write the history");
+        }
     }
 
     fn scan(&mut self, snap: &Snapshot) {
