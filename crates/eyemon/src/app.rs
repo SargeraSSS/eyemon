@@ -315,8 +315,12 @@ async fn run_async(config: Config, paths: &Paths, opts: RunOptions) -> Result<()
         crate::notifier::spawn(
             events_tx.subscribe(),
             notify_rx,
-            notify_on.clone(),
+            {
+                let on = notify_on.clone();
+                move || on.load(Ordering::Relaxed)
+            },
             host.clone(),
+            None,
         )
         .context("cannot start the notifier")?;
     }

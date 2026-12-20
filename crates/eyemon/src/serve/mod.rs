@@ -1,5 +1,6 @@
 mod client;
 mod keep;
+mod open;
 mod past;
 mod ring;
 mod slow;
@@ -18,6 +19,7 @@ use std::time::{Instant, SystemTime};
 use anyhow::{Context, Result, bail};
 use eyemon_core::config::Config;
 use eyemon_core::model::{Event as SysEvent, MetricId, Severity};
+use eyemon_core::preset::{Notify, NotifyLevel};
 use eyemon_sources::sim::Scenario;
 use serde_json::{Value, json};
 use tokio::net::UnixListener;
@@ -26,11 +28,13 @@ use tokio::sync::{broadcast, watch};
 
 use crate::engine::{hostname, spawn_journal, spawn_state};
 use crate::history::{self, Store};
+use crate::notifier;
 use crate::paths::Paths;
 use ring::Ring;
 use wire::{State, unix_ms};
 
 const VERSION: u32 = 1;
+const MUTE_MINUTES: f64 = 60.0;
 const HISTORY_MINUTES: u32 = 5;
 const MAX_MUTE_MINUTES: f64 = 7.0 * 24.0 * 60.0;
 
@@ -150,6 +154,25 @@ async fn serve(
     }
     let hub = Arc::new(Hub::new(&host, demo, store));
     let keeper = keep::Keeper::new(events.subscribe());
+    if !demo && config.notifications {
+        let critical = Notify {
+            min_level: NotifyLevel::Critical,
+            ..preset.notify.clone()
+        };
+        let (allowed, pressed) = (hub.clone(), hub.clone());
+        crate::notifier::spawn(
+            events.subscribe(),
+            watch::channel(critical).1,
+            move || !allowed.is_muted(),
+            host.clone(),
+            Some(Arc::new(move |action| match action {
+                notifier::OPEN => open::window(),
+                notifier::MUTE => pressed.mute(MUTE_MINUTES),
+                _ => {}
+            })),
+        )
+        .context("cannot start the notifier")?;
+    }
     let (_preset_tx, preset_rx) = watch::channel(preset);
     let snapshots = spawn_state(
         &config,
@@ -162,7 +185,12 @@ async fn serve(
         let _ = events.send(SysEvent::note(Severity::Warn, "eyemon", note));
     }
     if !demo {
-        slow::spawn(slow.clone(), &config.checks, snapshots.clone())?;
+        slow::spawn(
+            slow.clone(),
+            &config.checks,
+            snapshots.clone(),
+            events.clone(),
+        )?;
     }
     let setup = tick::Setup {
         config,
