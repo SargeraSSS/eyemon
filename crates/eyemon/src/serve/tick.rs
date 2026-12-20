@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ use tokio::sync::watch;
 
 use super::Hub;
 use super::keep::Keeper;
+use super::slow::{self, Slow};
 use super::wire::{Around, Battery, Service, State, build, round};
 use crate::hypr;
 use crate::paths::Paths;
@@ -24,28 +25,30 @@ const EVERY: Duration = Duration::from_secs(1);
 const UPTIME_EVERY: Duration = Duration::from_secs(1800);
 const CLEAN_EVERY: Duration = Duration::from_secs(24 * 3600);
 
+pub struct Setup {
+    pub config: Config,
+    pub paths: Paths,
+    pub mapping: ResolvedMapping,
+    pub keeper: Keeper,
+    pub slow: Arc<Mutex<Slow>>,
+}
+
 pub fn spawn(
     hub: Arc<Hub>,
-    config: Config,
-    paths: Paths,
-    mapping: ResolvedMapping,
+    setup: Setup,
     snapshots: watch::Receiver<Arc<Snapshot>>,
-    keeper: Keeper,
 ) -> Result<JoinHandle<()>> {
     let mut ticker = Ticker {
         hub,
-        mapping,
-        step: Duration::from_millis(config.sample_interval_ms),
-        agents: config.agents.iter().map(|a| a.name.clone()).collect(),
+        step: Duration::from_millis(setup.config.sample_interval_ms),
+        agents: setup.config.agents.iter().map(|a| a.name.clone()).collect(),
         scanner: Scanner::default(),
         ranking: Ranking::default(),
         procs: Arc::from([]),
         apps: Arc::from([]),
         last: None,
         uptime: Uptime::default(),
-        keeper,
-        config,
-        paths,
+        setup,
         cleaned: None,
     };
     std::thread::Builder::new()
@@ -69,7 +72,6 @@ pub fn spawn(
 
 struct Ticker {
     hub: Arc<Hub>,
-    mapping: ResolvedMapping,
     step: Duration,
     agents: Vec<String>,
     scanner: Scanner,
@@ -78,9 +80,7 @@ struct Ticker {
     apps: Arc<[App]>,
     last: Option<Arc<State>>,
     uptime: Uptime,
-    keeper: Keeper,
-    config: Config,
-    paths: Paths,
+    setup: Setup,
     cleaned: Option<Instant>,
 }
 
@@ -126,19 +126,21 @@ impl Ticker {
             self.scan(snap);
         }
         self.uptime.update(snap, &self.hub);
+        let slow = slow::lock(&self.setup.slow);
         let around = Around {
-            mapping: &self.mapping,
+            mapping: &self.setup.mapping,
             apps: &self.apps,
-            battery: &self.hub.demo.then(demo_battery),
-            services: &Arc::<[Service]>::from([]),
-            fresh_trouble: false,
+            battery: slow.battery.as_ref().map(Battery::from),
+            services: slow.troubles.iter().map(Service::from).collect(),
+            fresh_trouble: slow.fresh(Instant::now()),
             agents: &self.agents,
             uptime: &|name| self.uptime.of(name),
-            cert_days: &|_| None,
+            cert_days: &|name| slow.certs.get(name).copied(),
             muted: self.hub.is_muted(),
             step: self.step,
         };
         let state = Arc::new(build(snap, &around, self.last.as_deref()));
+        drop(slow);
         self.last = Some(state.clone());
         self.keep(snap, &state);
         self.hub.ring().push(&state, &snap.values);
@@ -150,18 +152,18 @@ impl Ticker {
         if self.cleaned.is_none_or(|at| at.elapsed() >= CLEAN_EVERY) {
             self.cleaned = Some(Instant::now());
             if !self.hub.demo {
-                crate::clean_storage(&self.paths, &self.config, Some(&mut store));
+                crate::clean_storage(&self.setup.paths, &self.setup.config, Some(&mut store));
             }
         }
         let ring = self.hub.ring();
-        if let Err(err) = self.keeper.record(snap, state, &ring, &mut store) {
+        if let Err(err) = self.setup.keeper.record(snap, state, &ring, &mut store) {
             tracing::warn!(%err, "cannot write the history");
         }
     }
 
     fn finish(&mut self) {
         if let Some(last) = &self.last
-            && let Err(err) = self.keeper.finish(last.at, &mut self.hub.store())
+            && let Err(err) = self.setup.keeper.finish(last.at, &mut self.hub.store())
         {
             tracing::warn!(%err, "cannot write the history");
         }
@@ -187,15 +189,6 @@ fn windows() -> Vec<Window> {
         .and_then(|dir| hypr::query(&dir, "j/clients").ok())
         .and_then(|text| hypr::windows(&text))
         .unwrap_or_default()
-}
-
-fn demo_battery() -> Battery {
-    Battery {
-        pct: Some(84.0),
-        charging: false,
-        power_w: Some(21.4),
-        health_pct: Some(91.0),
-    }
 }
 
 fn demo_apps(procs: &[ProcInfo], cores: usize) -> Vec<App> {

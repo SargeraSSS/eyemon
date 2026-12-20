@@ -228,9 +228,9 @@ mod tests {
                 &Around {
                     mapping: &Preset::default_preset().resolved_mapping().unwrap(),
                     apps: &Arc::from([]),
-                    battery: &None,
-                    services: &Arc::from([]),
-                    fresh_trouble: false,
+                    battery: None,
+                    services: Arc::from([]),
+                    fresh_trouble: None,
                     agents: &[],
                     uptime: &|_| None,
                     cert_days: &|_| None,

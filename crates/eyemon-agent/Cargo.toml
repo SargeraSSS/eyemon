@@ -14,7 +14,7 @@ eyemon-sources.workspace = true
 eyemon-proto.workspace = true
 anyhow.workspace = true
 clap.workspace = true
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+rcgen.workspace = true
 tokio = { workspace = true, features = ["net", "signal"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = { version = "0.14", default-features = false, features = ["server", "transport", "tls-aws-lc", "router"] }

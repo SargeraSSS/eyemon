@@ -897,15 +897,18 @@ dependencies = [
  "eyemon-core",
  "eyemon-proto",
  "nvml-wrapper",
+ "rcgen",
  "rustfft",
  "rustix",
  "rustls",
+ "serde_json",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "ureq",
+ "x509-parser",
 ]
 
 [[package]]

@@ -10,6 +10,8 @@ use eyemon_core::reading::{GpuReading, ProcInfo};
 use eyemon_core::signals::{Focus, Signals};
 use eyemon_core::state::{MIN_NET_SCALE_BPS, Snapshot};
 use eyemon_core::target::{TargetKind, TargetStatus};
+use eyemon_sources::battery;
+use eyemon_sources::services::Trouble;
 use serde::Serialize;
 
 const EVENTS: usize = 20;
@@ -113,6 +115,28 @@ pub struct Battery {
     pub health_pct: Option<f32>,
 }
 
+impl From<&Trouble> for Service {
+    fn from(t: &Trouble) -> Self {
+        Service {
+            name: t.name.clone(),
+            kind: t.kind,
+            level: t.level,
+            reason: t.reason.clone(),
+        }
+    }
+}
+
+impl From<&battery::Battery> for Battery {
+    fn from(b: &battery::Battery) -> Self {
+        Battery {
+            pct: b.pct.map(one),
+            charging: b.charging,
+            power_w: b.power_w.map(one),
+            health_pct: b.health_pct.map(one),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Art {
     pub load: f32,
@@ -174,9 +198,9 @@ fn one(v: f32) -> f32 {
 pub struct Around<'a> {
     pub mapping: &'a ResolvedMapping,
     pub apps: &'a Arc<[App]>,
-    pub battery: &'a Option<Battery>,
-    pub services: &'a Arc<[Service]>,
-    pub fresh_trouble: bool,
+    pub battery: Option<Battery>,
+    pub services: Arc<[Service]>,
+    pub fresh_trouble: Option<Level>,
     pub agents: &'a [String],
     pub uptime: &'a dyn Fn(&str) -> Option<f32>,
     pub cert_days: &'a dyn Fn(&str) -> Option<i64>,
@@ -203,15 +227,11 @@ pub fn build(snap: &Snapshot, around: &Around<'_>, last: Option<&State>) -> Stat
     let at = unix_ms(SystemTime::now());
     let sys = snap.system.as_ref();
     let signals = Signals::from_snapshot(snap, around.mapping, now);
-    let level = if around.fresh_trouble {
-        snap.level.max(Level::Alert)
-    } else {
-        snap.level
-    };
+    let level = snap.level.max(around.fresh_trouble.unwrap_or_default());
     let focus = match signals.focus {
         Some(Focus::Targets) => Some("targets"),
         Some(Focus::Metric(m)) => Some(place(m)),
-        None => around.fresh_trouble.then_some("services"),
+        None => around.fresh_trouble.map(|_| "services"),
     };
     let insight = insight(snap, around, level, now);
     let status: BTreeMap<_, _> = snap
@@ -418,11 +438,11 @@ fn insight(snap: &Snapshot, around: &Around<'_>, level: Level, now: Instant) -> 
     };
     let read = insight::read(&named, now, around.step);
     if read.level == Level::Calm
-        && let [first, rest @ ..] = &**around.services
+        && let [first, rest @ ..] = &*around.services
     {
         let others: Vec<&str> = rest.iter().map(|s| s.name.as_str()).collect();
         return Insight {
-            level: level.max(Level::Alert),
+            level: level.max(first.level),
             headline: format!("{} {}", first.name, first.reason),
             detail: if others.is_empty() {
                 format!("{} service", first.kind)

@@ -2,6 +2,7 @@ mod client;
 mod keep;
 mod past;
 mod ring;
+mod slow;
 mod tick;
 mod wire;
 
@@ -138,6 +139,10 @@ async fn serve(
         hostname()
     };
     let demo = simulate.is_some();
+    let slow = match simulate {
+        Some(scenario) => slow::demo(scenario),
+        None => Arc::default(),
+    };
     let (events, _) = broadcast::channel::<SysEvent>(64);
     let (store, trouble) = open_store(&config, paths, demo)?;
     if !demo {
@@ -156,14 +161,17 @@ async fn serve(
     for note in [note, trouble].into_iter().flatten() {
         let _ = events.send(SysEvent::note(Severity::Warn, "eyemon", note));
     }
-    let ticker = tick::spawn(
-        hub.clone(),
+    if !demo {
+        slow::spawn(slow.clone(), &config.checks, snapshots.clone())?;
+    }
+    let setup = tick::Setup {
         config,
-        paths.clone(),
+        paths: paths.clone(),
         mapping,
-        snapshots,
         keeper,
-    )?;
+        slow,
+    };
+    let ticker = tick::spawn(hub.clone(), setup, snapshots)?;
     tracing::info!(socket = %socket.display(), "serving");
 
     let mut term = signal(SignalKind::terminate())?;
@@ -509,9 +517,9 @@ mod tests {
             &wire::Around {
                 mapping: &preset.resolved_mapping().unwrap(),
                 apps: &group(&[member], &[], &catalog, 1).into(),
-                battery: &None,
-                services: &Arc::from([]),
-                fresh_trouble: false,
+                battery: None,
+                services: Arc::from([]),
+                fresh_trouble: None,
                 agents: &[],
                 uptime: &|_| None,
                 cert_days: &|_| None,
