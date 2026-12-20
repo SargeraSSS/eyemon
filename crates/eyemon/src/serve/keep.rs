@@ -210,6 +210,7 @@ mod tests {
     use super::*;
     use crate::serve::wire::{Around, build};
     use eyemon_core::apps::App;
+    use eyemon_core::model::MetricId;
     use eyemon_core::preset::Preset;
     use eyemon_core::reading::GpuStats;
 
@@ -289,6 +290,20 @@ mod tests {
             .collect();
         assert_eq!(seconds, [40, 70, 90, 100, 120, 150, 170, 230]);
         assert!(states.iter().all(|s| s["live"] == false));
+    }
+
+    #[test]
+    fn seconds_and_minutes_are_both_bytes_per_second() {
+        let mut run = Run::new();
+        let mut snap = Snapshot::default();
+        snap.values.insert(MetricId::NetRx, 5e6);
+        let start = run.at;
+        run.seconds(120, Level::Calm, &snap, &Arc::from([]));
+        let key = MetricId::NetRx.key();
+        let minutes = run.store.series("", key, 0, run.at / 1000, 60).unwrap();
+        assert!(!minutes.is_empty() && minutes.iter().all(|m| (m.1, m.2) == (5e6, 5e6)));
+        let seconds = run.ring.metric(MetricId::NetRx, start, run.at);
+        assert!(seconds.len() == 120 && seconds.iter().all(|s| s.1 == 5e6));
     }
 
     #[test]
