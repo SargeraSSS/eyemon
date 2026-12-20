@@ -1,0 +1,15 @@
+[Unit]
+Description=eyemon: watches this machine for its bar widget and window
+Documentation=https://github.com/SargeraSSS/eyemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/eyemon serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+MemoryHigh=200M
+
+[Install]
+WantedBy=graphical-session.target
