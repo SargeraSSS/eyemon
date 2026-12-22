@@ -9,6 +9,7 @@ use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyM
 use eyemon_core::config::Config;
 use eyemon_core::model::{Event as SysEvent, EventKind, MetricId, Severity};
 use eyemon_core::preset::{Preset, ResolvedMapping};
+use eyemon_core::procs::Sort;
 use eyemon_core::reading::{SourceId, SourceMsg};
 use eyemon_core::signals::Signals;
 use eyemon_core::state::{Snapshot, StateEngine};
@@ -68,13 +69,6 @@ impl EyeMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ProcSort {
-    #[default]
-    Cpu,
-    Mem,
-}
-
 /// Panels that the compact layout shows one at a time (cycled with Tab).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Detail {
@@ -114,7 +108,7 @@ impl Detail {
 #[derive(Debug, Clone, Default)]
 pub struct Ui {
     pub eye_mode: EyeMode,
-    pub sort: ProcSort,
+    pub sort: Sort,
     pub filter: String,
     pub editing_filter: bool,
     pub detail: Detail,
@@ -935,8 +929,8 @@ fn handle_key(ui: &mut Ui, key: KeyEvent) -> Flow {
         KeyCode::Char('w') => return Flow::NextSkin,
         KeyCode::Char('s') => {
             ui.sort = match ui.sort {
-                ProcSort::Cpu => ProcSort::Mem,
-                ProcSort::Mem => ProcSort::Cpu,
+                Sort::Cpu => Sort::Mem,
+                Sort::Mem => Sort::Cpu,
             }
         }
         KeyCode::Char('/') => ui.editing_filter = true,
@@ -1127,7 +1121,7 @@ mod tests {
     fn keys_outside_editing() {
         let mut ui = Ui::default();
         handle_key(&mut ui, key(KeyCode::Char('s')));
-        assert_eq!(ui.sort, ProcSort::Mem);
+        assert_eq!(ui.sort, Sort::Mem);
         handle_key(&mut ui, key(KeyCode::Tab));
         assert_eq!(ui.detail, Detail::Cpu);
         handle_key(&mut ui, key(KeyCode::BackTab));
@@ -1144,7 +1138,7 @@ mod tests {
         assert!(ui.help);
         assert_eq!(handle_key(&mut ui, key(KeyCode::Char('s'))), Flow::Continue);
         assert!(!ui.help);
-        assert_eq!(ui.sort, ProcSort::Cpu, "the closing key does nothing else");
+        assert_eq!(ui.sort, Sort::Cpu, "the closing key does nothing else");
         handle_key(&mut ui, key(KeyCode::Char('?')));
         assert_eq!(handle_key(&mut ui, key(KeyCode::Char('q'))), Flow::Quit);
     }

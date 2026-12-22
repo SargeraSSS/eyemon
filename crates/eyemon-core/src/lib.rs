@@ -11,6 +11,7 @@ pub mod insight;
 pub mod model;
 pub mod mood;
 pub mod preset;
+pub mod procs;
 pub mod reading;
 pub mod signals;
 pub mod state;
