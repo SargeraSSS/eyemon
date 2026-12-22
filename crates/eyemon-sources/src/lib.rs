@@ -15,6 +15,7 @@ pub mod remote;
 pub mod sensors;
 pub mod sim;
 pub mod system;
+pub mod terminate;
 pub mod zram;
 
 use std::thread::JoinHandle;
