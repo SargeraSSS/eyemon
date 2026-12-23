@@ -7,7 +7,7 @@ ShaderEffect {
     required property Mood mood
 
     property real texel: 1
-    property real solid: view.background.a
+    property real solid: view.lettered ? 1 : view.background.a
     property real time: mood.time
     property real drift: mood.drift
     property real open: mood.open

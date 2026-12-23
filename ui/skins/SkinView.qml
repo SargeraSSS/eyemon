@@ -1,9 +1,12 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Window
 
 Item {
     id: root
 
+    property string skin: "eye"
     property var signals: ({})
     property string level: "calm"
     property point focusPoint: Qt.point(0, 0)
@@ -20,6 +23,7 @@ Item {
     readonly property bool pointerInside: hover.hovered
     property point pointer: Qt.point(0, 0)
     property real lastTick: 0
+    readonly property bool lettered: skin !== "eye" && Math.min(width, height) >= 90
     readonly property color canvas: Qt.alpha(background, 1)
 
     function advance(dt) {
@@ -52,9 +56,27 @@ Item {
         }
     }
 
-    Eye {
+    Loader {
+        id: stage
         anchors.fill: parent
-        view: root
-        mood: root.mood
+        sourceComponent: eye
+    }
+
+    Loader {
+        anchors.fill: parent
+        active: root.lettered
+        sourceComponent: Ascii {
+            view: root
+            scene: stage
+        }
+    }
+
+    Component {
+        id: eye
+        Eye {
+            view: root
+            mood: root.mood
+            texel: root.lettered ? 2 : 1
+        }
     }
 }
