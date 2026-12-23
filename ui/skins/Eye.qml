@@ -32,7 +32,7 @@ ShaderEffect {
     property color iris: view.hues.eye ?? view.foreground
     property color alertColor: view.statusColors.alert ?? view.foreground
     property color criticalColor: view.statusColors.critical ?? view.foreground
-    property var noise: ShaderEffectSource {
+    property var grain: ShaderEffectSource {
         width: 256
         height: 256
         textureSize: Qt.size(256, 256)

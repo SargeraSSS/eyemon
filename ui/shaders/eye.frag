@@ -32,7 +32,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 alertColor;
     vec4 criticalColor;
 };
-layout(binding = 1) uniform sampler2D noise;
+layout(binding = 1) uniform sampler2D grain;
 
 const float TAU = 6.2831853;
 
@@ -114,8 +114,8 @@ void main() {
 
     if (inside > 0.0 && r < 2.4) {
         float turn = fract(atan(q.x, q.y) / TAU);
-        vec4 veil = textureLod(noise, vec2(turn * 2.0, r * 0.35 - drift * 0.03), 0.0);
-        float edge = pupil * (1.0 + 0.035 * (textureLod(noise, vec2(turn * 1.0, time * 0.03), 0.0).x - 0.5) * 2.0 + 0.012 * breath);
+        vec4 veil = textureLod(grain, vec2(turn * 2.0, r * 0.35 - drift * 0.03), 0.0);
+        float edge = pupil * (1.0 + 0.035 * (textureLod(grain, vec2(turn * 1.0, time * 0.03), 0.0).x - 0.5) * 2.0 + 0.012 * breath);
 
         vec2 deep = q * 1.10 + look * 0.26;
         vec2 mid = q * 1.04 + look * 0.12;
@@ -184,7 +184,7 @@ void main() {
 
         float outer = max(r - 0.97, 0.0);
         float thread = strands(fract(turn + (veil.z - 0.5) * 0.006 + 0.004 * sin(r * 2.0 + time * 0.1)), r * 0.60, mix(190.0, 60.0, bold), 71.0, mix(0.0030, 0.007, bold), px, 0.36) * smoothstep(0.92, 1.10, r);
-        float mist = textureLod(noise, vec2(turn * 4.0, r * 0.06 - drift * 0.010), 0.0).z;
+        float mist = textureLod(grain, vec2(turn * 4.0, r * 0.06 - drift * 0.010), 0.0).z;
         float corona = (thread * 1.1 + 0.055) * (0.25 + 3.0 * mist * mist * mist) * exp(-outer * 2.6) * smoothstep(0.90, 1.0, r);
         light += mix(mix(fg, cIris, 0.45), cHot, hot * 0.8) * corona * (0.75 + 0.15 * breath + 0.6 * hot) * (1.0 - tiny);
 
@@ -202,7 +202,7 @@ void main() {
     float weight = (dU > dL ? 0.0062 : 0.0030) * (0.3 + 0.7 * shape);
     float thick = max(weight, 0.55 * px);
     float line = smoothstep(px, -0.4 * px, abs(lid) - thick);
-    light += edgeColor * line * side * (0.10 + 0.95 * reach) * (0.75 + 0.5 * texture(noise, vec2(p.x * 0.3 - drift * 0.05, 0.4)).y) * (1.0 - tiny);
+    light += edgeColor * line * side * (0.10 + 0.95 * reach) * (0.75 + 0.5 * texture(grain, vec2(p.x * 0.3 - drift * 0.05, 0.4)).y) * (1.0 - tiny);
     light += edgeColor * (lid > 0.0 ? glow(lid, 0.045) * 0.20 : glow(lid, 0.02) * 0.12) * reach * corner * (1.0 - tiny);
     light += edgeColor * side * tiny * 1.35 * smoothstep(1.05 * px, 0.25 * px, abs(lid + 0.3 * px * min(open, 1.0)));
 
