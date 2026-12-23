@@ -14,6 +14,7 @@ Item {
     property color background: "#101315"
     property color foreground: "#cacccc"
     property var statusColors: ({})
+    property var distroIds: []
     property real burst: 0
     property real sleepy: 0
     property bool running: true
@@ -59,7 +60,7 @@ Item {
     Loader {
         id: stage
         anchors.fill: parent
-        sourceComponent: eye
+        sourceComponent: root.skin === "distro" ? logo : eye
     }
 
     Loader {
@@ -77,6 +78,15 @@ Item {
             view: root
             mood: root.mood
             texel: root.lettered ? 2 : 1
+        }
+    }
+
+    Component {
+        id: logo
+        Logo {
+            view: root
+            mood: root.mood
+            orbits: root.lettered ? 1 : 0
         }
     }
 }

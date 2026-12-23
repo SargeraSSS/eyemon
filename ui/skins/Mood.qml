@@ -17,8 +17,11 @@ QtObject {
     property real jitter: 0
     property real drowse: 0
     property point gaze: Qt.point(0, 0)
+    property vector3d turn: Qt.vector3d(0, 0, 0)
     property vector4d levels: Qt.vector4d(0, 0, 0, 0)
 
+    property real spin: 0
+    property real sway: 0
     property real criticalFor: 0
     property real blink: 1
     property real blinkIn: 2.5
@@ -86,9 +89,18 @@ QtObject {
         open = openRest * lid * lid * (3 - 2 * lid);
 
         lookAround(dt, view);
+
+        const pace = down ? 0 : (0.35 + 0.9 * load + 3 * startle) * (1 - 0.6 * drowse);
+        spinRate = toward(spinRate, pace, 1.5, dt);
+        spin = (spin + dt * spinRate) % 6.28318;
+        sway += dt * spinRate;
+        const facing = spin - 0.45 * Math.sin(2 * spin);
+        turn = Qt.vector3d(0.42 * Math.sin(sway * 0.61) - gaze.y * 0.25 + (down ? 0 : 0.05 * jitter * critical * Math.sin(time * 41)),
+            facing + gaze.x * 0.3, 0.26 * Math.sin(sway * 0.43 + 1));
     }
 
     property real openRest: 1
+    property real spinRate: 0.35
 
     function lookAround(dt, view) {
         stillFor += dt;
