@@ -20,6 +20,10 @@ AGENT_BIN=/usr/local/bin/eyemon-agent
 AGENT_DIR=/etc/eyemon-agent
 AGENT_UNIT=/etc/systemd/system/eyemon-agent.service
 MONITOR_FILES=(eyemon eyemon-open eyemon-wallpaper)
+UNIT=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/eyemon.service
+PLUGIN=sargerasss.eyemon
+PLUGIN_DIR=$HOME/.config/omarchy/plugins/$PLUGIN
+UI_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/eyemon/ui
 
 if [[ -t 1 ]]; then bold=$'\033[1;34m' red=$'\033[1;31m' off=$'\033[0m'; else bold="" red="" off=""; fi
 say() { printf '%s==>%s %s\n' "$bold" "$off" "$*"; }
@@ -72,6 +76,8 @@ as_root() {
   fi
 }
 
+is_ours() { [[ -d $1 && ! -L $1 ]] && grep -qs "\"$PLUGIN\"" "$1/manifest.json"; }
+
 has_systemd() { [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null; }
 
 # ---------------------------------------------------------------- uninstall
@@ -86,6 +92,21 @@ if ((uninstall)); then
     has_systemd && as_root systemctl daemon-reload || true
     note "kept $AGENT_DIR (certificate, key, token): remove it yourself if you want"
   else
+    if has_systemd && [[ -f $UNIT ]]; then
+      say "Stopping the eyemon service"
+      systemctl --user disable --now eyemon.service 2>/dev/null || true
+      rm -f "$UNIT"
+      systemctl --user daemon-reload || true
+    fi
+    for dir in "$PLUGIN_DIR" "$UI_DIR"; do
+      if is_ours "$dir"; then
+        say "Removing $dir"
+        rm -rf "$dir"
+      fi
+    done
+    if command -v omarchy >/dev/null; then
+      note "if the eye is still in the bar: omarchy plugin disable $PLUGIN"
+    fi
     say "Removing eyemon from $BIN_DIR"
     for f in "${MONITOR_FILES[@]}"; do rm -f "$BIN_DIR/$f"; done
     rm -f "$APP_DIR/eyemon.desktop"
@@ -142,7 +163,7 @@ build_from_source() {
     die "the build failed (on Arch: sudo pacman -S --needed base-devel dbus)"
   mkdir -p "$work/pkg"
   cp "$work/src"/target/release/eyemon* "$work/pkg/" 2>/dev/null || true
-  cp -R "$work/src/contrib" "$work/pkg/"
+  cp -R "$work/src/contrib" "$work/src/ui" "$work/pkg/"
   git -C "$work/src" describe --tags --always >"$work/pkg/VERSION" 2>/dev/null || echo source >"$work/pkg/VERSION"
 }
 
@@ -206,6 +227,35 @@ install -m755 "$work/pkg/contrib/eyemon-open" "$work/pkg/contrib/eyemon-wallpape
 sed "s|^Exec=eyemon-open|Exec=$BIN_DIR/eyemon-open|" "$work/pkg/contrib/eyemon.desktop" >"$APP_DIR/eyemon.desktop"
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$APP_DIR" 2>/dev/null || true
 
+if [[ -d $work/pkg/ui ]]; then
+  if command -v omarchy-shell >/dev/null; then UI_DIR=$PLUGIN_DIR; fi
+  if [[ -e $UI_DIR || -L $UI_DIR ]] && ! is_ours "$UI_DIR"; then
+    note "kept $UI_DIR: it is not a copy made by this script"
+  else
+    say "Installing the widget and the window to $UI_DIR"
+    mkdir -p "${UI_DIR%/*}"
+    stage=${UI_DIR%/*}/.eyemon.tmp.$$
+    trap 'rm -rf "$work" "$stage"' EXIT
+    cp -R "$work/pkg/ui" "$stage"
+    rm -rf "$stage/tests" "$UI_DIR"
+    mv "$stage" "$UI_DIR"
+  fi
+fi
+
+if has_systemd; then
+  mkdir -p "${UNIT%/*}"
+  sed "s|/usr/bin/eyemon|\"$BIN_DIR/eyemon\"|" "$work/pkg/contrib/eyemon.service" >"$UNIT"
+  if systemctl --user daemon-reload &&
+    systemctl --user enable eyemon.service >/dev/null 2>&1 &&
+    systemctl --user restart eyemon.service; then
+    say "The eyemon service is running (systemctl --user status eyemon)"
+  else
+    note "start the service in your session: systemctl --user enable --now eyemon"
+  fi
+else
+  note "no systemd here: start 'eyemon serve' with your session"
+fi
+
 found=$(command -v eyemon 2>/dev/null || true)
 if [[ :$PATH: != *":$BIN_DIR:"* ]]; then
   note "$BIN_DIR is not in your PATH: add it to run 'eyemon' from a shell"
@@ -217,6 +267,13 @@ for tool in jq hyprctl; do
 done
 
 say "Done: run 'eyemon', or open eyemon from the app launcher"
+if [[ -d $PLUGIN_DIR ]]; then
+  note "the eye in the bar: omarchy plugin enable $PLUGIN --section right"
+fi
+if [[ -f $UI_DIR/shell.qml ]]; then
+  command -v qs >/dev/null || note "the window needs Quickshell (qs)"
+  note "the window: qs -n -d -p $UI_DIR/shell.qml"
+fi
 if [[ -f ${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua ]]; then
   note "a key in ~/.config/hypr/bindings.lua:"
   note "  o.bind(\"SUPER + SHIFT + M\", \"eyemon\", \"eyemon-open\")"

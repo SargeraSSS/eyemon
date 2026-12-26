@@ -12,15 +12,20 @@ repository.workspace = true
 eyemon-core.workspace = true
 eyemon-proto.workspace = true
 nvml-wrapper = "0.13"
+rustix.workspace = true
 sysinfo.workspace = true
 tokio = { workspace = true }
+thiserror.workspace = true
 tracing.workspace = true
 ureq = "3.6"
 rustls.workspace = true
 rustfft = "6.4"
+serde_json.workspace = true
+x509-parser = "0.18"
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 tempfile.workspace = true

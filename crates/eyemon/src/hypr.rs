@@ -69,6 +69,8 @@ pub(crate) struct Client {
     pub pid: i64,
     #[serde(default)]
     pub class: String,
+    #[serde(default)]
+    pub title: String,
     /// Position and size in layout pixels.
     #[serde(default)]
     pub at: [f64; 2],
@@ -90,6 +92,18 @@ pub fn fullscreen_game(monitors: &str, clients: &str, ours: &[i64]) -> Option<St
                 && !ours.contains(&c.pid)
         })
         .map(|c| c.class)
+}
+
+pub(crate) fn windows(clients: &str) -> Option<Vec<eyemon_core::apps::Window>> {
+    let clients: Vec<Client> = serde_json::from_str(clients).ok()?;
+    let windows = clients.into_iter().filter_map(|c| {
+        Some(eyemon_core::apps::Window {
+            pid: u32::try_from(c.pid).ok()?,
+            class: c.class,
+            title: c.title,
+        })
+    });
+    Some(windows.collect())
 }
 
 /// This process and its ancestors: the terminal eyemon runs in is one of them.

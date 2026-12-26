@@ -20,12 +20,12 @@ tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "signal"] }
 futures-util.workspace = true
 chrono.workspace = true
 notify-rust.workspace = true
 serde.workspace = true
-serde_json = "1"
+serde_json.workspace = true
 rusqlite = { version = "0.44", features = ["bundled"] }
 
 [dev-dependencies]

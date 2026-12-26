@@ -125,6 +125,7 @@ pub fn host_reading(r: pb::Report) -> HostReading {
                 mem_pct: p.mem_pct,
                 name: p.name,
                 cmd: p.cmd,
+                ..ProcInfo::default()
             })
             .collect::<Arc<[ProcInfo]>>(),
     }
@@ -158,6 +159,7 @@ mod tests {
             mem_pct: 2.0,
             name: "postgres".into(),
             cmd: "postgres -D /data".into(),
+            ..ProcInfo::default()
         }];
         let r = host_reading(report(&system, Some(51.0), &procs, "vps-1", 1));
         assert_eq!(r.system, system);

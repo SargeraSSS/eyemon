@@ -126,7 +126,7 @@ impl DiskInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProcInfo {
     pub pid: u32,
     pub user: String,
@@ -137,6 +137,9 @@ pub struct ProcInfo {
     pub mem_pct: f32,
     pub name: String,
     pub cmd: String,
+    pub parent: u32,
+    pub started: u64,
+    pub stopped: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -169,6 +172,7 @@ pub struct GpuStats {
     pub power_limit_w: Option<f32>,
     pub clock_mhz: Option<u32>,
     pub processes: u32,
+    pub throttled: bool,
 }
 
 impl GpuStats {

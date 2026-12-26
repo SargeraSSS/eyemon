@@ -6,6 +6,7 @@ use eyemon_core::color::Color;
 use eyemon_core::detect::fmt_value;
 use eyemon_core::health::Health;
 use eyemon_core::model::{Level, MetricId, Severity};
+use eyemon_core::procs::{Query, Sort, rows};
 use eyemon_core::reading::{GpuReading, SourceId};
 use eyemon_core::target::{TargetKind, TargetStatus};
 use ratatui::buffer::Buffer;
@@ -15,7 +16,7 @@ use ratatui::text::{Line, Span};
 use super::widgets::{
     Fact, area_chart, bar, bytes, facts, fg, gib, panel, rate, render_panel, uptime,
 };
-use crate::app::{ProcSort, State};
+use crate::app::State;
 
 /// Note for a source that is not delivering, or `None` if it is fine.
 fn health_note(state: &State, source: SourceId) -> Option<String> {
@@ -580,8 +581,8 @@ pub fn processes(buf: &mut Buffer, area: Rect, state: &State) {
     let theme = &state.theme;
     let ui = &state.ui;
     let by = match ui.sort {
-        ProcSort::Cpu => "by CPU",
-        ProcSort::Mem => "by RAM",
+        Sort::Cpu => "by CPU",
+        Sort::Mem => "by RAM",
     };
     let note = if ui.editing_filter || !ui.filter.is_empty() {
         format!(
@@ -605,20 +606,12 @@ pub fn processes(buf: &mut Buffer, area: Rect, state: &State) {
     if inner.height == 0 {
         return;
     }
-    let needle = ui.filter.to_lowercase();
-    let mut list: Vec<_> = state
-        .snap
-        .procs
-        .iter()
-        .filter(|p| {
-            needle.is_empty()
-                || p.cmd.to_lowercase().contains(&needle)
-                || p.name.to_lowercase().contains(&needle)
-        })
-        .collect();
-    if ui.sort == ProcSort::Mem {
-        list.sort_by_key(|p| std::cmp::Reverse(p.mem_bytes));
-    }
+    let query = Query {
+        filter: &ui.filter,
+        sort: ui.sort,
+        grouped: false,
+    };
+    let list = rows(&state.snap.procs, query);
     let header = Line::styled(
         format!(
             "{:>7} {:<10} {:>6} {:>6}  COMMAND",
@@ -629,6 +622,7 @@ pub fn processes(buf: &mut Buffer, area: Rect, state: &State) {
     buf.set_line(inner.x, inner.y, &header, inner.width);
     for (row, p) in list
         .iter()
+        .map(|r| r.first)
         .take(inner.height.saturating_sub(1) as usize)
         .enumerate()
     {

@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use eyemon_core::model::{Event, EventKind, Level};
@@ -57,13 +56,19 @@ impl Gate {
     }
 }
 
+pub const OPEN: &str = "open";
+pub const MUTE: &str = "mute";
+
+pub type OnAction = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Runs the notifier on its own thread (D-Bus calls block).
 /// `enabled` is the runtime switch (`n` key, `--no-notify`).
 pub fn spawn(
     mut events: broadcast::Receiver<Event>,
     config: watch::Receiver<Notify>,
-    enabled: Arc<AtomicBool>,
+    enabled: impl Fn() -> bool + Send + 'static,
     host: String,
+    on_action: Option<OnAction>,
 ) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("eyemon-notify".into())
@@ -75,12 +80,12 @@ pub fn spawn(
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 };
-                if !enabled.load(Ordering::Relaxed) {
+                if !enabled() {
                     continue;
                 }
                 let cfg = config.borrow().clone();
                 if let Some(note) = gate.admit(&event, &cfg, Instant::now()) {
-                    send(&host, &note, &event.text);
+                    send(&host, &note, &event.text, on_action.as_ref());
                 }
             }
         })?;
@@ -97,23 +102,52 @@ pub fn summary(host: &str, note: &Note) -> String {
     }
 }
 
-fn send(host: &str, note: &Note, text: &str) {
+fn send(host: &str, note: &Note, text: &str, on_action: Option<&OnAction>) {
     let level = note.level;
     let urgency = if level >= Level::Critical {
         notify_rust::Urgency::Critical
     } else {
         notify_rust::Urgency::Normal
     };
-    let result = notify_rust::Notification::new()
+    let mut notification = notify_rust::Notification::new();
+    notification
         .appname("eyemon")
         .summary(&summary(host, note))
         .body(text)
         .icon("utilities-system-monitor")
-        .urgency(urgency)
-        .show();
-    match result {
-        Ok(_) => tracing::info!(summary = %summary(host, note), "notification sent"),
-        Err(err) => tracing::warn!(%err, "cannot send a desktop notification"),
+        .urgency(urgency);
+    let summary = summary(host, note);
+    let Some(act) = on_action.cloned() else {
+        show(&notification, &summary);
+        return;
+    };
+    notification
+        .action(OPEN, "Open")
+        .action(MUTE, "Mute for 1 hour");
+    let wait = move || {
+        if let Some(shown) = show(&notification, &summary) {
+            shown.wait_for_action(|action| act(action));
+        }
+    };
+    let thread = std::thread::Builder::new().name("eyemon-action".into());
+    if let Err(err) = thread.spawn(wait) {
+        tracing::warn!(%err, "cannot send a desktop notification");
+    }
+}
+
+fn show(
+    notification: &notify_rust::Notification,
+    summary: &str,
+) -> Option<notify_rust::NotificationHandle> {
+    match notification.show() {
+        Ok(shown) => {
+            tracing::info!(%summary, "notification sent");
+            Some(shown)
+        }
+        Err(err) => {
+            tracing::warn!(%err, "cannot send a desktop notification");
+            None
+        }
     }
 }
 

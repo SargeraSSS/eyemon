@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "sargerasss.eyemon",
+  "name": "eyemon",
+  "version": "0.1.0",
+  "author": "SargeraSSS",
+  "description": "A living eye that watches your computer",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "eyemon",
+    "description": "A living eye that watches your computer",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

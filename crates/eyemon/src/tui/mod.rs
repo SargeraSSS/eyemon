@@ -426,6 +426,7 @@ mod tests {
             mem_pct: mem_gib / 16.0 * 100.0,
             name: name.into(),
             cmd: format!("/usr/bin/{name} --flag"),
+            ..ProcInfo::default()
         }
     }
 
@@ -486,6 +487,7 @@ mod tests {
                     power_limit_w: Some(115.0),
                     clock_mhz: Some(1700),
                     processes: 4,
+                    ..GpuStats::default()
                 })),
             ));
         }
@@ -649,7 +651,7 @@ mod tests {
     #[test]
     fn filter_and_sort_apply_to_processes() {
         let mut state = fixture();
-        state.ui.sort = crate::app::ProcSort::Mem;
+        state.ui.sort = eyemon_core::procs::Sort::Mem;
         state.ui.filter = "fire".into();
         let text = screen(200, 55, &mut state);
         assert!(text.contains("by RAM · /fire"));
