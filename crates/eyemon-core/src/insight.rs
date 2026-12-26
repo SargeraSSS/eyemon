@@ -206,7 +206,7 @@ fn trend(values: &[f32]) -> Option<(f32, f32)> {
         sxx += dx * dx;
         syy += dy * dy;
     }
-    (syy > 0.0).then(|| (sxy / sxx, sxy * sxy / (sxx * syy)))
+    (syy > 0.0).then_some((sxy / sxx, sxy * sxy / (sxx * syy)))
 }
 
 fn for_time(d: Duration) -> String {
