@@ -139,6 +139,8 @@ Scope {
   }
 
   function takeState(s) {
+    s.level = String(s.level || "calm")
+    s.apps = Array.isArray(s.apps) ? s.apps.filter(a => a && a.id) : []
     if (s.live === false) {
       if (past && !replay) state = s
       return

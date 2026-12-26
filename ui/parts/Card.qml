@@ -107,7 +107,7 @@ FocusScope {
     visible: root.shown !== null
     theme: root.theme
     service: root.service
-    apps: root.shown && Array.isArray(root.shown.apps) ? root.shown.apps : []
+    apps: root.shown ? root.shown.apps : []
     body: root.body
     usable: root.service.usable
     active: root.activeFocus

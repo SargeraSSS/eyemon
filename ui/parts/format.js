@@ -131,7 +131,7 @@ function reading(s, key) {
     const c = s.cpu, fan = (c.fans || []).find(f => f.name === "cpu") || (c.fans || [])[0]
     return {
       value: number(c.pct),
-      unit: "%",
+      unit: typeof c.pct === "number" ? "%" : "",
       facts: heat(c.temp, "cpu_temp").concat(plain(c.freq_mhz ? number(c.freq_mhz / 1000, 1) + " GHz" : "", fan ? "fan " + number(fan.rpm) : "", c.load ? "load " + number(c.load[0], 1) : "")),
       level: level("cpu_total")
     }
