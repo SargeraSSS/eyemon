@@ -111,7 +111,7 @@ function slotCount(picks) {
 function zoomWide(f, picks) {
   const n = slotCount(picks)
   const topH = Math.max(f.H * 0.17, f.body * 6.5)
-  const appsW = f.W * 0.24
+  const appsW = Math.max(f.W * 0.24, Math.min(f.body * 23, f.W * 0.34))
   const g = f.pad * 1.3
   const slotW = f.W * 0.125
   const y = f.y + topH + f.gap * 1.6

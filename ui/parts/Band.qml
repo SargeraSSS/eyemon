@@ -128,6 +128,7 @@ Item {
           }
 
           Label {
+            id: title
             theme: root.theme
             size: root.body
             color: entry.level !== "calm" || link.containsMouse ? root.theme.fg : root.theme.mix(root.theme.dim, root.theme.fg, 0.45)
@@ -143,7 +144,7 @@ Item {
             size: root.body * 0.95
             color: root.theme.dim
             anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-            width: Math.min(implicitWidth, parent.width * 0.62)
+            width: Math.min(implicitWidth, Math.max(parent.width * 0.62, parent.width - title.x - title.implicitWidth - root.body * 0.7))
             text: entry.modelData.note || ""
           }
 
