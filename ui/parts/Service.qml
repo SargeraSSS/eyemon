@@ -28,6 +28,11 @@ Scope {
   readonly property bool missing: !connected && waited
   readonly property bool usable: connected && state !== null && !past && state.live !== false
   readonly property real now: { revision; return lastLive > 0 ? lastLive + Math.max(0, Date.now() - lastSeen) : Date.now() }
+  readonly property real oldest: {
+    revision
+    const points = series.cpu_total ? series.cpu_total.points : []
+    return points.length ? points[0][0] : now
+  }
   readonly property real at: past ? cursor : lastLive
   readonly property var distroIds: hello && hello.distro ? [hello.distro.id].concat(hello.distro.like || []) : []
 
@@ -92,7 +97,7 @@ Scope {
       live()
       return
     }
-    cursor = Math.max(now - hour, at)
+    cursor = Math.max(now - hour, oldest, at)
     pace.running = true
   }
 
@@ -156,10 +161,10 @@ Scope {
       gpu_util: s.gpu && s.gpu.pct,
       gpu_temp: s.gpu && s.gpu.temp,
       ram_used_pct: s.mem && s.mem.pct,
-      net_rx_mb_s: s.net && s.net.rx / 1e6,
-      net_tx_mb_s: s.net && s.net.tx / 1e6,
-      disk_read_mb_s: s.disk_io && s.disk_io.read / 1e6,
-      disk_write_mb_s: s.disk_io && s.disk_io.write / 1e6
+      net_rx_mb_s: s.net && s.net.rx,
+      net_tx_mb_s: s.net && s.net.tx,
+      disk_read_mb_s: s.disk_io && s.disk_io.read,
+      disk_write_mb_s: s.disk_io && s.disk_io.write
     }
     const oldest = s.at - hour * 1.2
     for (const metric of metrics) {

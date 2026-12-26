@@ -24,7 +24,7 @@ Item {
     const out = []
     const servers = worst(s.targets).map(t => ({
       name: t.name,
-      note: t.reason || [t.latency_ms !== null && t.latency_ms !== undefined ? t.latency_ms + " ms" : "", Format.number(t.uptime_pct, 2) + "%"].filter(Boolean).join("   "),
+      note: t.reason || [typeof t.latency_ms === "number" ? Format.number(t.latency_ms) + " ms" : "", Format.uptime(t.uptime_pct)].filter(Boolean).join("   "),
       level: t.level,
       server: t.name
     }))
@@ -35,7 +35,7 @@ Item {
     const events = list(s.events).slice().sort((a, b) => b.at - a.at).map(e => ({
       name: e.text,
       lead: Format.clock(e.at),
-      level: e.severity === "crit" ? "critical" : e.severity === "warn" ? "alert" : "calm"
+      level: ({ warn: "alert", error: "critical" })[e.severity] || "calm"
     }))
     const past = incidents.filter(i => i && i.at <= now).map(i => ({
       name: i.headline,

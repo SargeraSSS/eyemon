@@ -25,7 +25,7 @@ for (const [name, colors] of Object.entries(themes)) {
 }
 assert.equal(palette("background = nonsense").bg, "#101315")
 
-const { bytes, part, rate, span, windowed, curve, ceiling, reading } = load("format.js", "bytes", "part", "rate", "span", "windowed", "curve", "ceiling", "reading")
+const { bytes, part, rate, span, windowed, curve, pieces, ceiling, reading } = load("format.js", "bytes", "part", "rate", "span", "windowed", "curve", "pieces", "ceiling", "reading")
 assert.equal(bytes(4831838208), "4.8 GB")
 assert.equal(bytes(null), "–")
 assert.equal(part(4831838208, 6442450944), "4.8 of 6.4 GB")
@@ -39,6 +39,9 @@ assert.deepEqual(windowed([], 0, 1, 10), [])
 assert.deepEqual(windowed(points, 0, 5000, 100).map(p => p[1]), [0, 1, 2, 3, 4, 5])
 assert.equal(curve([[0, 0]], false, 0), "")
 assert(!/NaN|Infinity/.test(curve(seen, true, 100)))
+
+assert.deepEqual(pieces([[0, 1], [1, 1], [2, 1], [20, 1], [21, 1]]).map(p => p.length), [3, 2])
+assert.deepEqual(pieces([]), [[]])
 
 const sample = JSON.parse(readFileSync(new URL("../sample.json", import.meta.url), "utf8"))
 assert.equal(reading(sample, "cpu").value, "71")

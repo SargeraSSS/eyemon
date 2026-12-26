@@ -29,6 +29,10 @@ function rate(v) {
   return unit ? n + " " + unit + "/s" : n
 }
 
+function uptime(pct) {
+  return typeof pct === "number" ? (pct >= 99.995 ? "100" : pct.toFixed(pct >= 99 ? 2 : 1)) + "% up" : ""
+}
+
 function span(ms) {
   const s = Math.max(0, Math.round(ms / 1000))
   if (s < 60) return s + " s"
@@ -63,6 +67,17 @@ function curve(points, area, floor) {
   }
   if (area) out.push("L" + f(points[n - 1][0]) + " " + f(floor) + "Z")
   return out.join("")
+}
+
+function pieces(points) {
+  const steps = points.slice(1).map((p, i) => p[0] - points[i][0]).sort((a, b) => a - b)
+  const widest = 4 * (steps[steps.length >> 1] || 0)
+  const out = [[]]
+  points.forEach((p, i) => {
+    if (i && p[0] - points[i - 1][0] > widest) out.push([])
+    out[out.length - 1].push(p)
+  })
+  return out
 }
 
 function ceiling(peak, least) {
@@ -113,7 +128,7 @@ function reading(s, key) {
   const heat = (v, metric) => typeof v === "number" ? [{ text: number(v) + "°C", level: level(metric) }] : []
   const plain = (...texts) => texts.filter(Boolean).map(text => ({ text: text, level: "calm" }))
   if (key === "cpu" && s.cpu) {
-    const c = s.cpu, fan = (c.fans || []).find(f => f.name === "cpu")
+    const c = s.cpu, fan = (c.fans || []).find(f => f.name === "cpu") || (c.fans || [])[0]
     return {
       value: number(c.pct),
       unit: "%",
@@ -150,9 +165,9 @@ function reading(s, key) {
   if (!t) return none
   const answers = typeof t.latency_ms === "number"
   return {
-    value: number(answers ? t.latency_ms : t.uptime_pct, answers ? 0 : 2),
+    value: answers ? number(t.latency_ms) : t.uptime_pct >= 99.995 ? "100" : number(t.uptime_pct, 2),
     unit: answers ? "ms" : "% up",
-    facts: (t.reason ? [{ text: t.reason, level: t.level }] : []).concat(plain(answers ? number(t.uptime_pct, 2) + "% up" : "", typeof t.cert_days === "number" ? "certificate for " + t.cert_days + " days" : "")),
+    facts: (t.reason ? [{ text: t.reason, level: t.level }] : []).concat(plain(answers ? uptime(t.uptime_pct) : "", typeof t.cert_days === "number" ? "certificate for " + t.cert_days + " days" : "")),
     level: t.level
   }
 }

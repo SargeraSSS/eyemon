@@ -9,7 +9,7 @@ Item {
   required property var service
   property real body: 13
   readonly property var replay: service.replay
-  readonly property real from: replay ? replay.from : service.now - service.hour
+  readonly property real from: replay ? replay.from : Math.min(service.now - 300000, Math.max(service.now - service.hour, service.oldest))
   readonly property real to: replay ? replay.to : service.now
   readonly property real at: service.past ? service.cursor : to
   readonly property real trackH: height - body * 1.5

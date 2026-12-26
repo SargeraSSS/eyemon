@@ -16,6 +16,7 @@ Item {
   property real most: 0
   property bool flip: false
   property real detail: 0
+  property real indent: detail
   property real body: 13
   property real weight: 1
   property var write: v => Format.number(v)
@@ -27,10 +28,11 @@ Item {
   readonly property real peak: shown.reduce((top, p) => Math.max(top, p[2]), 0)
   readonly property real limit: most > 0 ? most : Format.ceiling(peak, least)
   readonly property var trace: shown.map(p => [px(p[0]), py(p[1])])
+  readonly property var runs: Format.pieces(trace)
   readonly property var tip: trace.length ? trace[trace.length - 1] : null
   readonly property var probe: hover.hovered && shown.length ? Format.nearest(shown, from + (hover.point.position.x - inset) / span * (to - from)) : null
 
-  readonly property real inset: detail * body * 5
+  readonly property real inset: indent * body * 5
   readonly property real span: Math.max(1, width - inset)
 
   function px(at) {
@@ -110,7 +112,7 @@ Item {
         GradientStop { position: 0.6; color: root.theme.alpha(root.hue, 0.16) }
         GradientStop { position: 1; color: root.theme.alpha(root.hue, 0.01) }
       }
-      PathSvg { path: root.visible ? Format.curve(root.trace, true, root.flip ? 0 : root.height) : "" }
+      PathSvg { path: root.visible ? root.runs.map(run => Format.curve(run, true, root.flip ? 0 : root.height)).join("") : "" }
     }
 
     ShapePath {
@@ -119,15 +121,16 @@ Item {
       fillColor: "transparent"
       capStyle: ShapePath.RoundCap
       joinStyle: ShapePath.RoundJoin
-      PathSvg { path: root.visible ? Format.curve(root.trace, false, 0) : "" }
+      PathSvg { path: root.visible ? root.runs.map(run => Format.curve(run, false, 0)).join("") : "" }
     }
   }
 
   Rectangle {
+    x: -3
     width: root.width * 0.3
     height: root.height + 2
     y: -1
-    opacity: 1 - root.detail
+    opacity: 1 - root.indent
     gradient: Gradient {
       orientation: Gradient.Horizontal
       GradientStop { position: 0; color: root.theme.bg }

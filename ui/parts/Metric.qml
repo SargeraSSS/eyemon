@@ -123,6 +123,7 @@ Item {
         theme: root.theme
         size: root.body
         color: root.theme.level(modelData.level, root.theme.mix(root.theme.dim, root.theme.fg, index === 0 ? 0.6 : 0))
+        font.weight: modelData.level === "calm" ? Font.Normal : Font.DemiBold
         elide: Text.ElideNone
         opacity: Arrangement.ramp(-1, root.body * 0.3, root.width - x - implicitWidth)
         text: modelData.text
@@ -170,6 +171,7 @@ Item {
       least: root.least * 0.5
       body: root.body
       weight: 0.8
+      indent: root.detail
       write: root.write
     }
   }

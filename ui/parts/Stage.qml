@@ -32,8 +32,8 @@ FocusScope {
   property int span: 0
   property var long: null
   readonly property real to: service.past ? service.cursor : service.now
-  readonly property real recent: to - spans[0].ms
-  readonly property real from: to - spans[span].ms
+  readonly property real recent: service.replay ? to - spans[0].ms : Math.min(to - 60000, Math.max(to - spans[0].ms, service.oldest))
+  readonly property real from: span === 0 ? recent : to - spans[span].ms
 
   property real openness: opened ? 1 : 0
   property real zoom: zoomed ? 1 : 0
@@ -104,25 +104,36 @@ FocusScope {
   }
 
   function fetchLong() {
-    long = null
     if (!zoomed || span < 2 && !onServer) return
     const keys = { cpu: ["cpu_total", "cpu_temp"], gpu: ["gpu_util", "gpu_temp"], mem: ["ram_used_pct"], net: ["net_rx_mb_s", "net_tx_mb_s"], disk: ["disk_read_mb_s", "disk_write_mb_s"] }[subject] || ["target:" + subject.slice(7)]
-    const got = {}
+    const got = {}, asked = subject
     for (const key of keys) {
-      service.history(key, to - spans[span].ms, to, 360, reply => {
-        if (!Array.isArray(reply.points)) return
+      service.history(key, from, to, 360, reply => {
+        if (!Array.isArray(reply.points) || subject !== asked) return
         got[key] = { points: reply.points, band: reply.band }
         long = Object.assign({}, got)
       })
     }
   }
 
-  onSpanChanged: fetchLong()
-  onSubjectChanged: fetchLong()
-  onZoomedChanged: fetchLong()
+  function restart() {
+    long = null
+    Qt.callLater(fetchLong)
+  }
+
+  onSpanChanged: restart()
+  onSubjectChanged: restart()
+  onZoomedChanged: restart()
   onTroubleChanged: {
     if (trouble) raised = mode === "calm"
     else if (raised) calmer.restart()
+  }
+
+  Timer {
+    interval: root.onServer ? 5000 : 60000
+    repeat: true
+    running: root.zoomed && root.running && (root.span > 1 || root.onServer)
+    onTriggered: root.fetchLong()
   }
 
   Timer {
@@ -385,8 +396,8 @@ FocusScope {
       heat: modelData.heat || ""
       cores: modelData.key === "cpu" && root.shown && root.shown.cpu ? root.shown.cpu.cores : null
       most: modelData.most
-      least: modelData.key === "net" ? 0.5 : 10
-      write: modelData.key === "net" ? v => Format.rate(v * 1e6) : v => Format.number(v) + "%"
+      least: modelData.key === "net" ? 500000 : 10
+      write: modelData.key === "net" ? v => Format.rate(v) : v => Format.number(v) + "%"
       from: picked > 0.5 ? root.from : root.recent
       to: root.to
       big: rect.big
@@ -415,8 +426,8 @@ FocusScope {
       reading: Format.reading(root.shown, root.subject)
       metric: root.onServer ? "target:" + root.subject.slice(7) : "disk_read_mb_s"
       mirror: root.onServer ? "" : "disk_write_mb_s"
-      write: root.onServer ? v => Format.number(v) + " ms" : v => Format.rate(v * 1e6)
-      least: 1
+      write: root.onServer ? v => Format.number(v) + " ms" : v => Format.rate(v)
+      least: root.onServer ? 10 : 1000000
       from: root.from
       to: root.to
       big: root.at.subject.big
