@@ -95,6 +95,10 @@ Item {
   ListView {
     id: list
     readonly property real bleed: root.body * 0.6
+    property bool scrolled: false
+    onMovementEnded: scrolled = !atYBeginning
+    onOriginYChanged: if (!scrolled && currentIndex < 0) Qt.callLater(positionViewAtBeginning)
+    onCountChanged: if (!scrolled && currentIndex < 0) Qt.callLater(positionViewAtBeginning)
     x: -bleed
     width: parent.width + bleed * 2
     height: Math.max(0, Math.min(contentHeight, parent.height - footer.height))

@@ -164,7 +164,7 @@ FocusScope {
       list.push(go((a.paused ? "Resume " : "Pause ") + a.name, "", () => apps.run(a.id, a.paused ? "resume" : "pause"), "app"))
     }
     list.push(go(shown && shown.muted ? "Unmute" : "Mute for an hour", "U", toggleMute))
-    for (const s of settings.skins) if (s !== settings.skin) list.push(go("Art: " + s, s === "eye" ? "" : "", () => settings.set("skin", s), "setting"))
+    for (const s of settings.skins) if (s !== settings.skin) list.push(go("Art: " + s, "", () => settings.set("skin", s), "setting"))
     list.push(go(settings.statusColors ? "Status colors off" : "Status colors on", "", () => settings.set("statusColors", !settings.statusColors), "setting"))
     list.push(go(settings.sound ? "Sound off" : "Sound on", "", () => settings.set("sound", !settings.sound), "setting"))
     for (const f of [15, 30, 60]) if (f !== settings.fps) list.push(go("Art at " + f + " frames a second", "", () => settings.set("fps", f), "setting"))

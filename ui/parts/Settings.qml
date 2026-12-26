@@ -6,8 +6,8 @@ Scope {
   id: root
 
   property string dir: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/eyemon"
-  readonly property var skins: ["eye", "ascii", "distro"]
-  readonly property string skin: skins.includes(store.skin) ? store.skin : "eye"
+  readonly property var skins: ["ascii", "distro"]
+  readonly property string skin: skins.includes(store.skin) ? store.skin : "ascii"
   readonly property bool statusColors: store.statusColors
   readonly property bool sound: store.sound
   readonly property string monitor: store.monitor
@@ -39,7 +39,7 @@ Scope {
 
     JsonAdapter {
       id: store
-      property string skin: "eye"
+      property string skin: "ascii"
       property bool statusColors: true
       property bool sound: false
       property string monitor: ""

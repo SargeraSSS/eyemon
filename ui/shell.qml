@@ -8,10 +8,14 @@ ShellRoot {
   id: root
 
   property bool fullscreen: true
-  property string beside: Quickshell.env("EYEMON_BESIDE") || (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "")
+  readonly property string focused: Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : ""
+  property string beside: Quickshell.env("EYEMON_BESIDE") || ""
   readonly property var target: Quickshell.screens.find(s => s.name === prefs.monitor)
     || Quickshell.screens.find(s => s.name !== beside) || Quickshell.screens[0] || null
   readonly property bool playing: Hyprland.monitors.values.some(m => m && m.name !== (target ? target.name : "") && m.activeWorkspace && m.activeWorkspace.hasFullscreen)
+
+  onFocusedChanged: if (!beside) beside = focused
+  Component.onCompleted: if (!beside) beside = focused
 
   Settings { id: prefs }
 
@@ -51,6 +55,7 @@ ShellRoot {
     function place() {
       if (root.target && screen !== root.target) screen = root.target
       fullscreen = root.fullscreen
+      if (root.target && Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE")) move.restart()
     }
 
     Stage {
@@ -78,6 +83,12 @@ ShellRoot {
         onActivated: root.fullscreen = !root.fullscreen
       }
     }
+  }
+
+  Timer {
+    id: move
+    interval: 100
+    onTriggered: Quickshell.execDetached(["hyprctl", "eval", `hl.dispatch(hl.dsp.window.move({ monitor = "${root.target.name}", follow = false, window = "pid:${Quickshell.processId}" }))`])
   }
 
   Timer {
