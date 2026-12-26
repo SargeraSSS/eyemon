@@ -6,7 +6,6 @@ pub mod apps;
 pub mod color;
 pub mod config;
 pub mod detect;
-pub mod flight;
 pub mod health;
 pub mod insight;
 pub mod model;
