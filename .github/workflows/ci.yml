@@ -22,6 +22,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Shell scripts
         run: shellcheck install.sh contrib/eyemon-open contrib/eyemon-wallpaper
+      - name: Interface
+        run: node ui/tests/arrangement.mjs && node ui/tests/parts.mjs
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy

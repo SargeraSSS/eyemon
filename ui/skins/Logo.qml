@@ -62,13 +62,14 @@ ShaderEffect {
                     height: 128
                     TextMetrics {
                         id: ink
-                        font.family: "JetBrainsMono Nerd Font"
+                        font.family: logo.view.iconFont
                         font.pixelSize: 200
                         text: logo.mark
                     }
                     Text {
                         readonly property real fit: 104 / Math.max(ink.tightBoundingRect.width, ink.tightBoundingRect.height, 1)
                         text: logo.mark
+                        textFormat: Text.PlainText
                         color: "white"
                         font: ink.font
                         renderType: Text.CurveRendering

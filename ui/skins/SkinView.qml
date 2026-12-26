@@ -20,11 +20,16 @@ Item {
     property bool running: true
     property int maxFps: 30
 
+    readonly property string iconFont: {
+        const nerds = Qt.fontFamilies().filter(name => name.includes("Nerd Font"));
+        return nerds.find(name => name === "JetBrainsMono Nerd Font") ?? nerds[0] ?? "";
+    }
+    readonly property string shown: skin === "distro" && !iconFont ? "ascii" : skin
     readonly property Mood mood: Mood {}
     readonly property bool pointerInside: hover.hovered
     property point pointer: Qt.point(0, 0)
     property real lastTick: 0
-    readonly property bool lettered: skin !== "eye" && Math.min(width, height) >= 90
+    readonly property bool lettered: shown !== "eye" && Math.min(width, height) >= 90
     readonly property color canvas: Qt.alpha(background, 1)
 
     function advance(dt) {
@@ -60,7 +65,7 @@ Item {
     Loader {
         id: stage
         anchors.fill: parent
-        sourceComponent: root.skin === "distro" ? logo : eye
+        sourceComponent: root.shown === "distro" ? logo : eye
     }
 
     Loader {

@@ -219,6 +219,8 @@ void main() {
         float hair = smoothstep(w * 1.3, w * 0.2, abs(k - id)) * smoothstep(0.6, 0.2, w);
         float travel = 0.5 + 0.5 * sin(p.x * 1.9 - drift * 1.4 + id * 1.9);
         float fade = exp(-id * 0.24) * step(0.5, id) * step(id, 9.5) * smoothstep(0.0, 0.25, shape);
+        vec2 border = min(qt_TexCoord0, 1.0 - qt_TexCoord0);
+        fade *= smoothstep(0.0, 0.16, border.y) * smoothstep(0.0, 0.05, border.x);
         light += edgeColor * hair * fade * (0.10 + 0.62 * travel * travel * travel) * (0.25 + 0.9 * reach) * (1.0 - tiny);
     }
 

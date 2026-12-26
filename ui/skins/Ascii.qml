@@ -34,7 +34,7 @@ Item {
                 text: String.fromCharCode(32 + index)
                 textFormat: Text.PlainText
                 color: "white"
-                font.family: "JetBrainsMono Nerd Font"
+                font.family: ascii.view.iconFont || "monospace"
                 font.pixelSize: ascii.cellWidth / 0.6
                 font.bold: true
                 renderType: Text.NativeRendering
