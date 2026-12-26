@@ -5,7 +5,7 @@ all is well, in five you know why.
 
 ![The overview: the eye in the middle, the numbers around it](assets/overview.png)
 
-| It looks around, startles and heats up | The logo of your distribution, in 3D and in characters |
+| The eye, drawn in characters | The logo of your distribution, in 3D and in characters |
 | --- | --- |
 | ![The eye](assets/eye.gif) | ![The Arch logo turning in the air](assets/distro.gif) |
 
@@ -18,7 +18,7 @@ The host, the numbers and the apps in these pictures are made up.
 ## What it does
 
 - **An eye that is an instrument.** Four rings of light in the iris are the CPU,
-  the GPU, the memory and the network, from the outside in. The fibres glow when
+  the GPU, the memory and the network, from the outside in. It heats up when
   something overheats, the eye looks at the trouble, and it closes when a service
   is down. When all is calm it follows your cursor.
 - **One sentence** says what is going on and who is behind it: "CPU at 92 °C.
@@ -59,7 +59,7 @@ with `qs -n -d -p ~/.local/share/eyemon/ui/shell.qml`; it needs
 - **Watch a server:** see [eyemon-agent](#eyemon-agent).
 
 The spinning logo needs a [Nerd Font](https://www.nerdfonts.com); without one you
-get the eye in characters instead.
+get the eye instead.
 
 ## The window
 
@@ -77,7 +77,7 @@ the whole screen.
 | `Home`, `End` | an hour ago, now |
 | `+` `-` | shorter or longer charts |
 | `↑` `↓`, `Enter`, `X` | choose an app, open its menu, close it |
-| `S` | next art: eye, characters, logo |
+| `S` | switch between the eye and the logo |
 | `U` | mute notifications |
 | `R`, `W` | game reports, the week |
 | `Ctrl+K`, `/` | all commands |
@@ -89,7 +89,7 @@ The widget and the window share `~/.config/eyemon/ui.json`, which the commands o
 `Ctrl+K` change for you:
 
 ```json
-{ "skin": "eye", "statusColors": true, "sound": false, "monitor": "", "fps": 30 }
+{ "skin": "ascii", "statusColors": true, "sound": false, "monitor": "", "fps": 30 }
 ```
 
 The service reads `~/.config/eyemon/config.toml`. `eyemon check-config` validates
@@ -111,7 +111,7 @@ Notifications come only when something is critical or down, with the buttons
 
 Nothing leaves your machine: eyemon connects only to the servers and sites you
 configure. The service takes about 1 % of one core and 50 MB of memory. The eye
-costs 0.4 ms of an RTX 3060 per full HD frame, slows down while a game fills the
+costs 0.2 ms of an RTX 3060 per full HD frame, slows down while a game fills the
 other screen, and draws nothing when it is hidden.
 
 ## Remote machines
