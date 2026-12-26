@@ -41,6 +41,7 @@ package_eyemon-git() {
     'openssh: remote hosts with node_exporter over SSH'
     'jq: the eyemon-open and eyemon-wallpaper launchers'
     'nvidia-utils: NVIDIA GPU metrics'
+    'quickshell: the bar widget and the window'
   )
   provides=(eyemon)
   conflicts=(eyemon)
@@ -49,6 +50,10 @@ package_eyemon-git() {
   install -Dm755 target/release/eyemon -t "$pkgdir/usr/bin"
   install -Dm755 contrib/eyemon-open contrib/eyemon-wallpaper -t "$pkgdir/usr/bin"
   install -Dm644 contrib/eyemon.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 contrib/eyemon.service -t "$pkgdir/usr/lib/systemd/user"
+  install -d "$pkgdir/usr/share/eyemon"
+  cp -r ui "$pkgdir/usr/share/eyemon/ui"
+  rm -rf "$pkgdir/usr/share/eyemon/ui/tests"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/eyemon"
   install -Dm644 presets/*.toml -t "$pkgdir/usr/share/doc/eyemon/presets"
   install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/$pkgname"

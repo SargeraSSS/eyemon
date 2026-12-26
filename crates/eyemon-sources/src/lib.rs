@@ -7,12 +7,16 @@
 //! [`SourceMsg`]s.
 
 pub mod agent;
+pub mod apps;
 pub mod audio;
+pub mod battery;
+pub mod cert;
 pub mod gpu;
 pub mod processes;
 pub mod prom;
 pub mod remote;
 pub mod sensors;
+pub mod services;
 pub mod sim;
 pub mod system;
 pub mod terminate;

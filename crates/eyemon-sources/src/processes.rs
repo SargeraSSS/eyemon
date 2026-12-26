@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use eyemon_core::reading::{ProcInfo, Reading, SourceId};
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, ThreadKind, UpdateKind, Users};
+use sysinfo::{
+    ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, ThreadKind, UpdateKind, Users,
+};
 
 use crate::{Source, SourceError};
 
@@ -94,6 +96,9 @@ impl Source for ProcessSource {
                     mem_pct: (p.memory() as f64 / total * 100.0) as f32,
                     cmd: if cmd.is_empty() { name.clone() } else { cmd },
                     name,
+                    parent: p.parent().map_or(0, |pid| pid.as_u32()),
+                    started: p.start_time(),
+                    stopped: p.status() == ProcessStatus::Stop,
                 }
             })
             .collect();

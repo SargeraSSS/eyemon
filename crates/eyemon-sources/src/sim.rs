@@ -232,6 +232,7 @@ fn processes(scenario: Scenario, f: &Frame) -> Arc<[ProcInfo]> {
             mem_pct: mem,
             name: name.into(),
             cmd: cmd.into(),
+            ..ProcInfo::default()
         })
         .collect()
 }
@@ -309,6 +310,7 @@ impl Source for SimSource {
                 power_limit_w: Some(115.0),
                 clock_mhz: Some(1500),
                 processes: 3,
+                ..GpuStats::default()
             })),
             SourceId::Processes => Reading::Processes(processes(self.scenario, &f)),
             other => {

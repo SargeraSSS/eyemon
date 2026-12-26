@@ -83,6 +83,7 @@ pub struct HistoryConfig {
     pub enabled: bool,
     /// Older data is deleted.
     pub days: u32,
+    pub max_mb: u32,
 }
 
 impl Default for HistoryConfig {
@@ -90,6 +91,7 @@ impl Default for HistoryConfig {
         Self {
             enabled: true,
             days: 30,
+            max_mb: 100,
         }
     }
 }
@@ -367,6 +369,11 @@ impl Config {
             (1..=3650).contains(&self.history.days),
             "history.days",
             "must be between 1 and 3650",
+        )?;
+        check(
+            (10..=100_000).contains(&self.history.max_mb),
+            "history.max_mb",
+            "must be between 10 and 100000",
         )?;
         let mut names = std::collections::HashSet::new();
         for h in &self.hosts {

@@ -1,7 +1,3 @@
-//! The process list as people read it: filtered, sorted, grouped by name, and
-//! the rules for terminating one of them. Pure logic; the signal itself is
-//! sent by `eyemon-sources`.
-
 use crate::reading::ProcInfo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -11,25 +7,17 @@ pub enum Sort {
     Mem,
 }
 
-/// Which processes to list, and how.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Query<'a> {
-    /// Part of the name or the command line, in any case; empty lists all.
     pub filter: &'a str,
     pub sort: Sort,
-    /// One row per name, e.g. all the processes of a browser together.
     pub grouped: bool,
 }
 
-/// One line of the list: a process, or several with the same name.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row<'a> {
-    /// The process, or the busiest one of the group.
     pub first: &'a ProcInfo,
-    /// How many processes the row stands for.
     pub count: usize,
-    /// Added up. Shared memory counts once per process, as in the sum of a
-    /// column in top, so a group may look larger than it is.
     pub cpu_pct: f32,
     pub mem_bytes: u64,
     pub mem_pct: f32,
@@ -47,7 +35,6 @@ impl<'a> From<&'a ProcInfo> for Row<'a> {
     }
 }
 
-/// The rows of `procs`, the busiest (or largest) first.
 pub fn rows<'a>(procs: &'a [ProcInfo], query: Query<'_>) -> Vec<Row<'a>> {
     let needle = query.filter.to_lowercase();
     let found = procs.iter().filter(|p| {
@@ -60,7 +47,6 @@ pub fn rows<'a>(procs: &'a [ProcInfo], query: Query<'_>) -> Vec<Row<'a>> {
     } else {
         found.map(Row::from).collect()
     };
-    // Stable: equal rows keep the order of the source and do not swap places.
     match query.sort {
         Sort::Cpu => rows.sort_by(|a, b| b.cpu_pct.total_cmp(&a.cpu_pct)),
         Sort::Mem => rows.sort_by_key(|r| std::cmp::Reverse(r.mem_bytes)),
@@ -88,71 +74,6 @@ fn group<'a>(procs: impl Iterator<Item = &'a ProcInfo>) -> Vec<Row<'a>> {
     rows
 }
 
-/// A process somebody chose to terminate. Only [`choose`] makes one, so what
-/// it refuses, such as the made-up processes of a demo, never gets a signal.
-///
-/// Keep it while asking for confirmation: the list moves on in the meantime,
-/// and the answer must be about the process that was asked about.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Victim {
-    pid: u32,
-    name: String,
-}
-
-impl Victim {
-    pub fn pid(&self) -> u32 {
-        self.pid
-    }
-
-    /// The name the pid had; whoever sends the signal checks it again.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-/// Why a row cannot be terminated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum Refusal {
-    #[error("the processes of a demo are made up")]
-    Demo,
-    #[error("this is the past: go back to live first")]
-    Rewound,
-    #[error("{0} processes in one row: ungroup them and choose one")]
-    Group(usize),
-    #[error("the system cannot run without it")]
-    Vital,
-}
-
-/// Where the list with the chosen row comes from.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Origin {
-    /// `--simulate`: its pids may belong to real processes.
-    pub demo: bool,
-    /// The flight recorder shows the past: the pid may be somebody else's now.
-    pub rewound: bool,
-}
-
-/// Chooses the process of `row` to be terminated, once that is confirmed.
-pub fn choose(row: &Row<'_>, origin: Origin) -> Result<Victim, Refusal> {
-    if origin.demo {
-        return Err(Refusal::Demo);
-    }
-    if origin.rewound {
-        return Err(Refusal::Rewound);
-    }
-    if row.count != 1 {
-        return Err(Refusal::Group(row.count));
-    }
-    // 1 is init, 2 the parent of the kernel's own threads.
-    if row.first.pid <= 2 {
-        return Err(Refusal::Vital);
-    }
-    Ok(Victim {
-        pid: row.first.pid,
-        name: row.first.name.clone(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +87,7 @@ mod tests {
             mem_pct: mem as f32 / 10.0,
             name: name.into(),
             cmd: format!("/usr/bin/{name} --flag"),
+            ..ProcInfo::default()
         }
     }
 
@@ -206,45 +128,12 @@ mod tests {
             ..Query::default()
         };
         let r = rows(&procs, q);
-        // Three firefoxes together are busier than the game.
         assert_eq!(pids(&r), [21, 10, 30]);
         assert_eq!((r[0].count, r[0].cpu_pct, r[0].mem_bytes), (3, 105.0, 350));
         assert!((r[0].mem_pct - 35.0).abs() < 1e-3);
         assert_eq!(r[1], Row::from(&procs[0]));
-        // Grouping loses nothing.
         let sum = |r: &[Row]| r.iter().map(|r| r.mem_bytes).sum::<u64>();
         assert_eq!(sum(&r), sum(&rows(&procs, Query::default())));
         assert_eq!(r.iter().map(|r| r.count).sum::<usize>(), procs.len());
-    }
-
-    #[test]
-    fn only_one_live_real_process_can_be_chosen() {
-        let procs = list();
-        let live = Origin::default();
-        let row = Row::from(&procs[0]);
-        let v = choose(&row, live).unwrap();
-        assert_eq!((v.pid(), v.name()), (10, "game"));
-
-        let demo = Origin { demo: true, ..live };
-        assert_eq!(choose(&row, demo), Err(Refusal::Demo));
-        let rewound = Origin {
-            rewound: true,
-            ..live
-        };
-        assert_eq!(choose(&row, rewound), Err(Refusal::Rewound));
-
-        let q = Query {
-            grouped: true,
-            ..Query::default()
-        };
-        let grouped = rows(&procs, q);
-        assert_eq!(choose(&grouped[0], live), Err(Refusal::Group(3)));
-        assert!(choose(&grouped[1], live).is_ok(), "a group of one is one");
-        assert!(Refusal::Group(3).to_string().starts_with("3 processes"));
-
-        for pid in [0, 1, 2] {
-            let p = proc(pid, "systemd", 0.0, 1);
-            assert_eq!(choose(&Row::from(&p), live), Err(Refusal::Vital));
-        }
     }
 }

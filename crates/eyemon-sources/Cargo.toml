@@ -20,9 +20,12 @@ tracing.workspace = true
 ureq = "3.6"
 rustls.workspace = true
 rustfft = "6.4"
+serde_json.workspace = true
+x509-parser = "0.18"
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 tempfile.workspace = true

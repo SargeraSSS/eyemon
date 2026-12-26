@@ -43,7 +43,7 @@ pub struct StoredEvent {
 }
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl Store {
@@ -56,7 +56,6 @@ impl Store {
         Self::init(conn)
     }
 
-    #[cfg(test)]
     pub fn in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -65,7 +64,8 @@ impl Store {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
-             PRAGMA busy_timeout = 2000;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA journal_size_limit = 1048576;
              -- Time first: every read is a time range, and no second index
              -- is needed (about 1 MB a day for this machine).
              CREATE TABLE IF NOT EXISTS samples (
@@ -85,6 +85,7 @@ impl Store {
              );
              CREATE INDEX IF NOT EXISTS events_at ON events (at_ms);",
         )
+        .and_then(|()| conn.execute_batch(crate::records::SCHEMA))
         .context("cannot set up the history database")?;
         Ok(Store { conn })
     }
@@ -138,7 +139,7 @@ impl Store {
             + self
                 .conn
                 .execute("DELETE FROM events WHERE at_ms < ?1", [before * 1000])?;
-        Ok(n)
+        Ok(n + self.prune_records(before)?)
     }
 
     /// Points in `[from, to)` (unix seconds), ordered by target, metric, time.

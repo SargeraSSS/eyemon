@@ -1,12 +1,13 @@
-//! Asking one process to exit (SIGTERM), after it was chosen from the list.
-//!
-//! The list is a moment old, and pids are used again: before the signal, the
-//! process must still have the name it was chosen by. A pidfd holds on to that
-//! very process, so it cannot be swapped between the check and the signal.
+use std::os::fd::OwnedFd;
 
-use eyemon_core::procs::Victim;
+use eyemon_core::apps::{Victim, is_protected};
 use rustix::io::Errno;
-use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+use rustix::process::{
+    Pid, PidfdFlags, Signal, getpriority_process, pidfd_open, pidfd_send_signal,
+    setpriority_process,
+};
+
+const LOW_PRIORITY: i32 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TerminateError {
@@ -14,8 +15,8 @@ pub enum TerminateError {
     Gone,
     #[error("its pid now belongs to {0}")]
     Reused(String),
-    #[error("that is eyemon itself: press q")]
-    Myself,
+    #[error("the system cannot run without it")]
+    Vital,
     #[error("not allowed: it belongs to another user")]
     Denied,
     #[error("{0}")]
@@ -26,63 +27,130 @@ impl From<Errno> for TerminateError {
     fn from(e: Errno) -> Self {
         match e {
             Errno::SRCH => TerminateError::Gone,
-            Errno::PERM => TerminateError::Denied,
+            Errno::PERM | Errno::ACCESS => TerminateError::Denied,
             e => TerminateError::Os(e.to_string()),
         }
     }
 }
 
-/// Sends SIGTERM. `Ok` means it was delivered; the process may take its time,
-/// or ignore it.
-pub fn terminate(victim: &Victim) -> Result<(), TerminateError> {
-    if victim.pid() == std::process::id() {
-        return Err(TerminateError::Myself);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Close,
+    Kill,
+    Pause,
+    Resume,
+    Nice,
+}
+
+pub fn act(victims: &[Victim], action: Action) -> Result<(), TerminateError> {
+    let whole = action != Action::Close || victims.iter().all(Victim::helper);
+    let mut reached = false;
+    let mut problem = None;
+    for v in victims.iter().filter(|v| whole || !v.helper()) {
+        match one(v, action) {
+            Ok(()) => reached = true,
+            Err(TerminateError::Gone) => {}
+            Err(e) => problem = Some(e),
+        }
+    }
+    tracing::info!(
+        ?action,
+        processes = victims.len(),
+        reached,
+        ?problem,
+        "app command"
+    );
+    match problem {
+        Some(e) => Err(e),
+        None if reached => Ok(()),
+        None => Err(TerminateError::Gone),
+    }
+}
+
+fn one(victim: &Victim, action: Action) -> Result<(), TerminateError> {
+    let process = hold(victim)?;
+    let send = |signal| pidfd_send_signal(&process, signal);
+    match action {
+        Action::Close => {
+            send(Signal::TERM)?;
+            send(Signal::CONT)?;
+        }
+        Action::Kill => send(Signal::KILL)?,
+        Action::Pause => send(Signal::STOP)?,
+        Action::Resume => send(Signal::CONT)?,
+        Action::Nice => lower_priority(victim.pid())?,
+    }
+    Ok(())
+}
+
+fn hold(victim: &Victim) -> Result<OwnedFd, TerminateError> {
+    if victim.pid() == std::process::id() || victim.pid() <= 2 || is_protected(victim.name()) {
+        return Err(TerminateError::Vital);
     }
     let pid = i32::try_from(victim.pid())
         .ok()
         .and_then(Pid::from_raw)
         .ok_or(TerminateError::Gone)?;
     let process = pidfd_open(pid, PidfdFlags::empty())?;
-    // Read after the pidfd is open: if the pid changed hands before that, the
-    // name shows it; if it changes later, the signal finds nobody.
-    let name = name_of(victim.pid()).ok_or(TerminateError::Gone)?;
-    if name != victim.name() {
-        return Err(TerminateError::Reused(name));
+    let now = Stat::read(victim.pid()).ok_or(TerminateError::Gone)?;
+    if now.name != victim.name() || now.start != victim.start() {
+        return Err(TerminateError::Reused(now.name));
     }
-    pidfd_send_signal(&process, Signal::TERM)?;
-    tracing::info!(pid = victim.pid(), name = victim.name(), "sent SIGTERM");
+    Ok(process)
+}
+
+fn lower_priority(pid: u32) -> Result<(), TerminateError> {
+    let threads =
+        std::fs::read_dir(format!("/proc/{pid}/task")).map_err(|_| TerminateError::Gone)?;
+    let ids = threads
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .filter_map(Pid::from_raw);
+    for thread in ids {
+        if getpriority_process(Some(thread)).is_ok_and(|now| now >= LOW_PRIORITY) {
+            continue;
+        }
+        match setpriority_process(Some(thread), LOW_PRIORITY) {
+            Ok(()) | Err(Errno::SRCH) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
     Ok(())
 }
 
-/// The name of a running process as the process list has it, or `None` if it
-/// is gone or a zombie.
-fn name_of(pid: u32) -> Option<String> {
-    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
-    // `pid (name) state …`; the name itself may hold parentheses and spaces.
-    let open = stat.iter().position(|b| *b == b'(')?;
-    let close = stat.iter().rposition(|b| *b == b')')?;
-    let state = stat.get(close + 2)?;
-    if matches!(state, b'Z' | b'X') {
-        return None;
-    }
-    Some(String::from_utf8_lossy(stat.get(open + 1..close)?).into_owned())
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stat {
+    pub name: String,
+    pub start: u64,
 }
 
-/// Every signal here goes to a process that the test itself started.
+impl Stat {
+    pub fn read(pid: u32) -> Option<Self> {
+        let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        let open = stat.iter().position(|b| *b == b'(')?;
+        let close = stat.iter().rposition(|b| *b == b')')?;
+        let rest = std::str::from_utf8(stat.get(close + 2..)?).ok()?;
+        let mut fields = rest.split(' ');
+        if matches!(fields.next()?, "Z" | "X") {
+            return None;
+        }
+        Some(Stat {
+            name: String::from_utf8_lossy(stat.get(open + 1..close)?).into_owned(),
+            start: fields.nth(18)?.parse().ok()?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use eyemon_core::procs::{Origin, Row, choose};
-    use eyemon_core::reading::{ProcInfo, Reading};
+    use eyemon_core::apps::{Catalog, Entry, Kind, Member, group};
 
     use super::*;
-    use crate::Source;
-    use crate::processes::ProcessSource;
 
-    /// Killed when the test ends, however it ends.
     struct Dummy(Child);
 
     impl Dummy {
@@ -92,21 +160,27 @@ mod tests {
 
         fn sleep() -> Self {
             let dummy = Self::start(Command::new("sleep").arg("60"));
-            dummy.wait_for_name("sleep");
+            dummy.wait_for(|s| s.contains("(sleep)"));
             dummy
         }
 
-        /// Between fork and exec a child still has our name.
-        fn wait_for_name(&self, name: &str) {
+        fn wait_for(&self, ready: impl Fn(&str) -> bool) {
             let start = Instant::now();
-            while name_of(self.0.id()).as_deref() != Some(name) {
-                assert!(start.elapsed() < Duration::from_secs(5), "no {name}");
+            let stat = || std::fs::read_to_string(format!("/proc/{}/stat", self.0.id())).unwrap();
+            while !ready(&stat()) {
+                assert!(start.elapsed() < Duration::from_secs(5), "{}", stat());
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
 
         fn is_running(&mut self) -> bool {
+            std::thread::sleep(Duration::from_millis(50));
             self.0.try_wait().unwrap().is_none()
+        }
+
+        fn victim(&self) -> Victim {
+            let stat = Stat::read(self.0.id()).unwrap();
+            victims(&[(self.0.id(), &stat.name, stat.start, "")]).remove(0)
         }
     }
 
@@ -117,77 +191,124 @@ mod tests {
         }
     }
 
-    fn victim(pid: u32, name: &str) -> Victim {
-        let p = ProcInfo {
-            pid,
-            user: String::new(),
-            cpu_pct: 0.0,
-            mem_bytes: 0,
-            mem_pct: 0.0,
-            name: name.into(),
-            cmd: String::new(),
-        };
-        choose(&Row::from(&p), Origin::default()).unwrap()
+    fn victims(procs: &[(u32, &str, u64, &str)]) -> Vec<Victim> {
+        let catalog = Catalog::new(vec![Entry {
+            id: "x".into(),
+            name: "x".into(),
+            icon: String::new(),
+            exec: "x".into(),
+            plain: true,
+            wm_class: None,
+            hidden: false,
+            kind: Kind::App,
+        }]);
+        let members: Vec<Member> = procs
+            .iter()
+            .map(|(pid, name, start, cmd)| Member {
+                pid: *pid,
+                start: *start,
+                name: if is_protected(name) { "x" } else { name },
+                cmd,
+                cgroup: "/app-x-1.scope",
+                mine: true,
+                ..Member::default()
+            })
+            .collect();
+        let apps = group(&members, &[], &catalog, 1);
+        let app = apps.iter().find(|a| &*a.id == "x").unwrap();
+        app.members.to_vec()
     }
 
     #[test]
-    fn the_chosen_process_gets_sigterm() {
+    fn close_asks_and_kill_does_not() {
         let mut dummy = Dummy::sleep();
-        terminate(&victim(dummy.0.id(), "sleep")).unwrap();
+        act(&[dummy.victim()], Action::Close).unwrap();
+        assert_eq!(dummy.0.wait().unwrap().signal(), Some(15));
+
+        let mut stubborn =
+            Dummy::start(Command::new("sh").args(["-c", "trap '' TERM; echo; read line"]));
+        stubborn.wait_for(|s| s.contains("(sh) S"));
+        std::thread::sleep(Duration::from_millis(100));
+        act(&[stubborn.victim()], Action::Close).unwrap();
+        assert!(stubborn.is_running());
+        act(&[stubborn.victim()], Action::Kill).unwrap();
+        assert_eq!(stubborn.0.wait().unwrap().signal(), Some(9));
+    }
+
+    #[test]
+    fn a_paused_app_can_be_resumed_and_closed() {
+        let mut dummy = Dummy::sleep();
+        let victim = [dummy.victim()];
+        act(&victim, Action::Pause).unwrap();
+        dummy.wait_for(|s| s.contains("(sleep) T"));
+        act(&victim, Action::Resume).unwrap();
+        dummy.wait_for(|s| s.contains("(sleep) S"));
+        act(&victim, Action::Pause).unwrap();
+        act(&victim, Action::Close).unwrap();
         assert_eq!(dummy.0.wait().unwrap().signal(), Some(15));
     }
 
     #[test]
-    fn another_name_under_the_pid_is_left_alone() {
+    fn nice_lowers_the_priority() {
+        let dummy = Dummy::sleep();
+        act(&[dummy.victim()], Action::Nice).unwrap();
+        let pid = Pid::from_raw(dummy.0.id() as i32);
+        assert!(getpriority_process(pid).unwrap() >= LOW_PRIORITY);
+    }
+
+    #[test]
+    fn helpers_are_left_to_their_app() {
+        let (main, helper) = (Dummy::sleep(), Dummy::sleep());
+        let of = |d: &Dummy, cmd: &'static str| {
+            let start = Stat::read(d.0.id()).unwrap().start;
+            victims(&[(d.0.id(), "sleep", start, cmd)]).remove(0)
+        };
+        let all = [of(&main, "x"), of(&helper, "x --type=gpu")];
+        act(&all, Action::Close).unwrap();
+        let (mut main, mut helper) = (main, helper);
+        assert_eq!(main.0.wait().unwrap().signal(), Some(15));
+        assert!(helper.is_running());
+        act(&all[1..], Action::Close).unwrap();
+        assert_eq!(helper.0.wait().unwrap().signal(), Some(15));
+    }
+
+    #[test]
+    fn another_process_under_the_pid_is_left_alone() {
         let mut dummy = Dummy::sleep();
-        assert_eq!(
-            terminate(&victim(dummy.0.id(), "firefox")),
-            Err(TerminateError::Reused("sleep".into()))
-        );
-        std::thread::sleep(Duration::from_millis(50));
+        let pid = dummy.0.id();
+        let start = Stat::read(pid).unwrap().start;
+        let reused = Err(TerminateError::Reused("sleep".into()));
+        for (name, start) in [("firefox", start), ("sleep", start + 1)] {
+            let old = victims(&[(pid, name, start, "")]);
+            for action in [Action::Close, Action::Kill, Action::Nice] {
+                assert_eq!(act(&old, action), reused);
+            }
+        }
         assert!(dummy.is_running());
     }
 
     #[test]
     fn a_process_that_has_exited_is_gone() {
         let mut dummy = Dummy::sleep();
-        let v = victim(dummy.0.id(), "sleep");
+        let victim = [dummy.victim()];
         dummy.0.kill().unwrap();
-        // Dead but not waited for: a zombie.
-        let start = Instant::now();
-        while name_of(v.pid()).is_some() {
-            assert!(start.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(terminate(&v), Err(TerminateError::Gone));
+        dummy.wait_for(|s| s.contains("(sleep) Z"));
+        assert_eq!(act(&victim, Action::Close), Err(TerminateError::Gone));
         dummy.0.wait().unwrap();
-        assert_eq!(terminate(&v), Err(TerminateError::Gone));
+        assert_eq!(act(&victim, Action::Kill), Err(TerminateError::Gone));
     }
 
     #[test]
-    fn eyemon_does_not_terminate_itself() {
-        let me = std::process::id();
-        let v = victim(me, &name_of(me).unwrap());
-        assert_eq!(terminate(&v), Err(TerminateError::Myself));
-    }
-
-    /// The kernel cuts names to 15 bytes; the list and the check must agree
-    /// on that, and on odd characters.
-    #[test]
-    fn a_row_of_the_real_list_can_be_terminated() {
-        let dir = tempfile::tempdir().unwrap();
-        let odd = dir.path().join("eyemon (dummy) for a test");
-        std::os::unix::fs::symlink("/bin/sh", &odd).unwrap();
-        // Waits for a line that never comes.
-        let mut dummy = Dummy::start(Command::new(&odd).args(["-c", "read line"]));
-        dummy.wait_for_name("eyemon (dummy) ");
-
-        let mut source = ProcessSource::new(Duration::from_secs(1)).unwrap();
-        let Reading::Processes(list) = source.sample().unwrap() else {
-            panic!("wrong reading")
-        };
-        let p = list.iter().find(|p| p.pid == dummy.0.id()).unwrap();
-        terminate(&choose(&Row::from(p), Origin::default()).unwrap()).unwrap();
-        assert_eq!(dummy.0.wait().unwrap().signal(), Some(15));
+    fn eyemon_does_not_signal_itself_or_init() {
+        let me = Stat::read(std::process::id()).unwrap();
+        for v in [
+            (std::process::id(), &*me.name, me.start, ""),
+            (1, "a", 0, ""),
+        ] {
+            assert_eq!(
+                act(&victims(&[v]), Action::Kill),
+                Err(TerminateError::Vital)
+            );
+        }
     }
 }
