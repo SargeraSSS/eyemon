@@ -81,11 +81,14 @@ pub fn read(snap: &Snapshot, now: Instant, step: Duration) -> Insight {
     }
     Insight {
         level: Level::Calm,
-        headline: "all calm".to_owned(),
+        headline: "All calm".to_owned(),
         detail: join([
             busiest(snap, |p| p.cpu_pct)
                 .filter(|p| p.cpu_pct >= 1.0)
-                .map(|p| format!("busiest: {} {:.0}%", p.name, p.cpu_pct)),
+                .map(|p| {
+                    let cores = snap.system.as_ref().map_or(1, |s| s.cores.len().max(1));
+                    format!("Busiest: {} {:.0}%", p.name, p.cpu_pct / cores as f32)
+                }),
             lasting
                 .filter(|d| d.as_secs() >= 60)
                 .map(|d| format!("quiet for {}", span(d))),
@@ -160,13 +163,7 @@ fn culprit(snap: &Snapshot, metric: MetricId) -> Option<String> {
         MetricId::RamPct | MetricId::SwapPct | MetricId::SwapRate | MetricId::TopProcMem => {
             busiest(snap, |p| p.mem_pct)
                 .filter(|p| p.mem_pct >= 3.0)
-                .map(|p| {
-                    format!(
-                        "{} holds {:.1} GiB",
-                        p.name,
-                        p.mem_bytes as f64 / (1u64 << 30) as f64
-                    )
-                })
+                .map(|p| format!("{} holds {:.1} GB", p.name, p.mem_bytes as f64 / 1e9))
         }
         MetricId::DiskFullest => snap
             .system
@@ -175,8 +172,8 @@ fn culprit(snap: &Snapshot, metric: MetricId) -> Option<String> {
             .iter()
             .max_by(|a, b| a.used_pct().total_cmp(&b.used_pct()))
             .map(|d| {
-                let left = d.total.saturating_sub(d.used) as f64 / (1u64 << 30) as f64;
-                format!("{left:.0} GiB left on {}", d.mount)
+                let left = d.total.saturating_sub(d.used) as f64 / 1e9;
+                format!("{left:.0} GB left on {}", d.mount)
             }),
         _ => None,
     }
@@ -231,6 +228,7 @@ fn join<const N: usize>(parts: [Option<String>; N]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reading::SystemReading;
     use std::sync::Arc;
 
     const STEP: Duration = Duration::from_secs(1);
@@ -323,7 +321,7 @@ mod tests {
         let reason = "no driver".to_owned();
         s.worst = None;
         s.health = vec![(SourceId::Gpu, Health::Unavailable { reason })];
-        assert_eq!(read(&s, Instant::now(), STEP).headline, "all calm");
+        assert_eq!(read(&s, Instant::now(), STEP).headline, "All calm");
     }
 
     #[test]
@@ -350,7 +348,7 @@ mod tests {
         let s = with_ram((0..60).map(|i| 50.0 + 0.1 * i as f32));
         let i = read(&s, Instant::now(), STEP);
         assert_eq!(i.headline, "RAM is full in ~7 min");
-        assert_eq!(i.detail, "node holds 6.4 GiB");
+        assert_eq!(i.detail, "node holds 6.9 GB");
     }
 
     #[test]
@@ -360,18 +358,25 @@ mod tests {
         let falling = with_ram((0..60).map(|i| 80.0 - 0.1 * i as f32));
         let short = with_ram((0..20).map(|i| 50.0 + i as f32));
         for s in [flat, noise, falling, short] {
-            assert_eq!(read(&s, Instant::now(), STEP).headline, "all calm");
+            assert_eq!(read(&s, Instant::now(), STEP).headline, "All calm");
         }
     }
 
     #[test]
     fn calm_says_who_is_busiest() {
         let i = read(&snap(), Instant::now(), STEP);
-        assert_eq!(i.detail, "busiest: cc1plus 920%");
+        assert_eq!(i.detail, "Busiest: cc1plus 920%");
+        let mut s = snap();
+        s.system = Some(SystemReading {
+            cores: vec![0.0; 10],
+            ..SystemReading::default()
+        });
+        let share = read(&s, Instant::now(), STEP);
+        assert_eq!(share.detail, "Busiest: cc1plus 92%");
         let empty = read(&Snapshot::default(), Instant::now(), STEP);
         assert_eq!(
             (empty.headline.as_str(), empty.detail.as_str()),
-            ("all calm", "")
+            ("All calm", "")
         );
     }
 }
