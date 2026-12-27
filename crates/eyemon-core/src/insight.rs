@@ -172,8 +172,12 @@ fn culprit(snap: &Snapshot, metric: MetricId) -> Option<String> {
             .iter()
             .max_by(|a, b| a.used_pct().total_cmp(&b.used_pct()))
             .map(|d| {
-                let left = d.total.saturating_sub(d.used) as f64 / 1e9;
-                format!("{left:.0} GB left on {}", d.mount)
+                let left = d.total.saturating_sub(d.used) as f64;
+                if left < 1e9 {
+                    format!("{:.0} MB left on {}", left / 1e6, d.mount)
+                } else {
+                    format!("{:.0} GB left on {}", left / 1e9, d.mount)
+                }
             }),
         _ => None,
     }
@@ -341,6 +345,30 @@ mod tests {
         let i = read(&s, now + Duration::from_secs(180), STEP);
         assert_eq!(i.headline, "vps is down");
         assert_eq!(i.detail, "ssh: no route to host · for 3 min");
+    }
+
+    #[test]
+    fn a_small_disk_counts_what_is_left_in_megabytes() {
+        let left_on = |total, used| {
+            let mut s = snap();
+            s.system = Some(SystemReading {
+                disks: vec![crate::reading::DiskInfo {
+                    mount: "/boot".into(),
+                    total,
+                    used,
+                }],
+                ..SystemReading::default()
+            });
+            culprit(&s, MetricId::DiskFullest).unwrap()
+        };
+        assert_eq!(
+            left_on(2_143_000_000, 1_734_000_000),
+            "409 MB left on /boot"
+        );
+        assert_eq!(
+            left_on(50_000_000_000, 45_000_000_000),
+            "5 GB left on /boot"
+        );
     }
 
     #[test]
